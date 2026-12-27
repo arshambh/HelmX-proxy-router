@@ -46,6 +46,32 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
     out
 }
 
+fn is_process_in_rules(rules: &[ProcessRule], name: &str, path: Option<&str>) -> bool {
+    let proc_name_lower = name.trim().to_lowercase();
+    let proc_path_lower = path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    rules.iter().any(|rule| match rule.match_by {
+        MatchBy::Name => rule.name.trim().to_lowercase() == proc_name_lower,
+        MatchBy::FullPath => {
+            if let Some(rule_path) = rule
+                .path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                proc_path_lower
+                    .as_deref()
+                    .is_some_and(|p| p == rule_path.to_lowercase())
+            } else {
+                rule.name.trim().to_lowercase() == proc_name_lower
+            }
+        }
+    })
+}
+
 fn show_path_cell(ui: &mut egui::Ui, path: Option<&str>, max_chars: usize) {
     match path {
         Some(full) if !full.is_empty() => {
@@ -967,17 +993,29 @@ impl HelmxApp {
                         }
                         ui.label(proc_item.count.to_string());
                         show_path_cell(ui, proc_item.path.as_deref(), 52);
-                        if ui.button("+ Name").clicked() {
+
+                        let in_rules = is_process_in_rules(
+                            &self.settings.rules,
+                            &proc_item.name,
+                            proc_item.path.as_deref(),
+                        );
+                        let name_btn = ui.add_enabled(!in_rules, egui::Button::new("+ Name"));
+                        if in_rules {
+                            name_btn.on_disabled_hover_text("Already in Process Rules");
+                        } else if name_btn.clicked() {
                             to_add = Some((
                                 proc_item.name.clone(),
                                 proc_item.path.clone(),
                                 MatchBy::Name,
                             ));
                         }
-                        if ui
-                            .add_enabled(proc_item.path.is_some(), egui::Button::new("+ Path"))
-                            .clicked()
-                        {
+                        let path_btn = ui.add_enabled(
+                            !in_rules && proc_item.path.is_some(),
+                            egui::Button::new("+ Path"),
+                        );
+                        if in_rules {
+                            path_btn.on_disabled_hover_text("Already in Process Rules");
+                        } else if path_btn.clicked() {
                             to_add = Some((
                                 proc_item.name.clone(),
                                 proc_item.path.clone(),
@@ -1913,5 +1951,62 @@ impl eframe::App for HelmxApp {
 
         self.render_traffic_rule_dialog(ui.ctx());
         self.render_close_dialog(ui.ctx());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_matches_name_rule_case_insensitively() {
+        let rules = vec![ProcessRule {
+            enabled: true,
+            name: "Chrome.exe".into(),
+            path: None,
+            match_by: MatchBy::Name,
+        }];
+        assert!(is_process_in_rules(
+            &rules,
+            "chrome.exe",
+            Some("C:\\Program Files\\Google\\Chrome\\chrome.exe")
+        ));
+        assert!(!is_process_in_rules(&rules, "firefox.exe", None));
+    }
+
+    #[test]
+    fn process_matches_full_path_rule_only_for_same_path() {
+        let rules = vec![ProcessRule {
+            enabled: false,
+            name: "app.exe".into(),
+            path: Some("C:\\DirA\\app.exe".into()),
+            match_by: MatchBy::FullPath,
+        }];
+        assert!(is_process_in_rules(
+            &rules,
+            "app.exe",
+            Some("c:\\dira\\app.exe")
+        ));
+        assert!(!is_process_in_rules(
+            &rules,
+            "app.exe",
+            Some("C:\\DirB\\app.exe")
+        ));
+        assert!(!is_process_in_rules(&rules, "app.exe", None));
+    }
+
+    #[test]
+    fn full_path_rule_without_path_falls_back_to_name() {
+        let rules = vec![ProcessRule {
+            enabled: true,
+            name: "tool.exe".into(),
+            path: None,
+            match_by: MatchBy::FullPath,
+        }];
+        assert!(is_process_in_rules(
+            &rules,
+            "TOOL.EXE",
+            Some("C:\\Tools\\tool.exe")
+        ));
     }
 }
