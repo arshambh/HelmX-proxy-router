@@ -1,8 +1,8 @@
 use crate::config_gen::validate_traffic_rule;
 use crate::job_object::is_elevated;
 use crate::models::{
-    AppSettings, CloseBehavior, DnsMode, MatchBy, ProcessRule, ProxyProtocol, RoutingMode,
-    RuleAction, RuleProtocol, TrafficRule, app_base_dir, default_excluded_processes,
+    AppSettings, CloseBehavior, DnsMode, MatchBy, ProcessRule, ProxyDnsProtocol, ProxyProtocol,
+    RoutingMode, RuleAction, RuleProtocol, TrafficRule, app_base_dir, default_excluded_processes,
     find_sing_box_binary, load_settings, save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
@@ -1119,7 +1119,7 @@ impl HelmxApp {
                     .radio_value(
                         &mut self.settings.dns_mode,
                         DnsMode::Proxy,
-                        "Proxy DNS (1.1.1.1 via upstream proxy)",
+                        "Proxy DNS (via upstream proxy)",
                     )
                     .changed()
                 {
@@ -1129,13 +1129,60 @@ impl HelmxApp {
                     .radio_value(
                         &mut self.settings.dns_mode,
                         DnsMode::Direct,
-                        "Direct DNS (8.8.8.8)",
+                        "Direct DNS only",
                     )
                     .changed()
                 {
                     changed = true;
                 }
             });
+
+            if self.settings.dns_mode == DnsMode::Proxy {
+                ui.horizontal(|ui| {
+                    ui.label("Proxy DNS protocol:");
+                    if ui
+                        .radio_value(
+                            &mut self.settings.proxy_dns_protocol,
+                            ProxyDnsProtocol::Doh,
+                            "DoH (https://1.1.1.1/dns-query over TCP)",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .radio_value(
+                            &mut self.settings.proxy_dns_protocol,
+                            ProxyDnsProtocol::Udp,
+                            "UDP (1.1.1.1:53)",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.label("Direct DNS servers (separate by Enter, ',' or ';'):");
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut self.settings.direct_dns_server)
+                        .hint_text("e.g. 10.10.0.5\n192.168.1.1:5353; 8.8.8.8")
+                        .desired_rows(3)
+                        .desired_width(300.0),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Queried sequentially in order (fallback on error/NXDOMAIN) for Direct rules and Direct DNS mode. Optional :port supported.",
+                )
+                .color(egui::Color32::GRAY)
+                .small(),
+            );
 
             if ui
                 .checkbox(

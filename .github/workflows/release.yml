@@ -186,7 +186,18 @@ jobs:
           if ($env:BUNDLE_SING_BOX -eq 'true') {
             $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$env:SING_BOX_VER/sing-box-$env:SING_BOX_VER-windows-amd64.zip"
             $sbZip = "release-out\sing-box.zip"
-            Invoke-WebRequest -Uri $sbUrl -OutFile $sbZip -TimeoutSec 120
+            $downloaded = $false
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+              try {
+                Invoke-WebRequest -Uri $sbUrl -OutFile $sbZip -TimeoutSec 120
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "Download attempt $attempt failed: $_"
+                if ($attempt -lt 5) { Start-Sleep -Seconds 3 }
+              }
+            }
+            if (-not $downloaded) { throw "Failed to download sing-box after 5 attempts." }
             Expand-Archive -Path $sbZip -DestinationPath "release-out\sb-tmp" -Force
             $coreDir = Join-Path $pkgDir "core"
             New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
@@ -226,7 +237,7 @@ jobs:
 
           if [[ "${BUNDLE_SING_BOX}" == "true" ]]; then
             sb_url="https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VER}/sing-box-${SING_BOX_VER}-${SB_OS}-${SB_ARCH}.tar.gz"
-            curl -fsSL -o "release-out/sing-box.tar.gz" "${sb_url}"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 -o "release-out/sing-box.tar.gz" "${sb_url}"
             mkdir -p "release-out/sb-tmp" "${pkg_dir}/core"
             tar -xzf "release-out/sing-box.tar.gz" -C "release-out/sb-tmp"
             sb_bin="$(find release-out/sb-tmp -type f -name 'sing-box' | head -n 1)"

@@ -1,6 +1,6 @@
 use crate::models::{
-    AppSettings, DnsMode, MatchBy, ProxyProtocol, RoutingMode, RuleAction, RuleProtocol,
-    TrafficRule, sing_box_binary_name,
+    AppSettings, DnsMode, MatchBy, ProxyDnsProtocol, ProxyProtocol, RoutingMode, RuleAction,
+    RuleProtocol, TrafficRule, sing_box_binary_name,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -277,6 +277,81 @@ fn compile_traffic_rule(rule: &TrafficRule) -> Result<Value, String> {
     Ok(Value::Object(obj))
 }
 
+fn parse_dns_server(raw: &str) -> Result<(String, u16), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Direct DNS server cannot be empty (e.g. 8.8.8.8 or an internal DNS IP).".to_string());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok((ip.to_string(), 53));
+    }
+    if let Some((host, port_s)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = port_s.trim().parse::<u16>()
+        && port > 0
+    {
+        let h = host.trim();
+        if h.is_empty() {
+            return Err(format!("Invalid Direct DNS server '{trimmed}'."));
+        }
+        return Ok((h.to_string(), port));
+    }
+    // Allow plain hostnames or bracketed IPv6 without port
+    if !trimmed.contains(' ') {
+        return Ok((trimmed.to_string(), 53));
+    }
+    Err(format!("Invalid Direct DNS server '{trimmed}'."))
+}
+
+fn parse_dns_servers(raw: &str) -> Result<Vec<(String, u16)>, String> {
+    let tokens = split_list_tokens(raw);
+    if tokens.is_empty() {
+        return Err(
+            "Direct DNS server list cannot be empty (e.g. 8.8.8.8 or internal DNS IPs)."
+                .to_string(),
+        );
+    }
+    let mut servers = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        servers.push(parse_dns_server(&token)?);
+    }
+    Ok(servers)
+}
+
+fn push_direct_dns_rules(
+    dns_rules: &mut Vec<Value>,
+    matchers: &Map<String, Value>,
+    direct_tags: &[String],
+) {
+    if direct_tags.len() == 1 {
+        let mut obj = matchers.clone();
+        obj.insert("server".into(), json!(direct_tags[0]));
+        dns_rules.push(Value::Object(obj));
+        return;
+    }
+
+    let last_idx = direct_tags.len() - 1;
+    for (idx, tag) in direct_tags.iter().enumerate() {
+        if idx < last_idx {
+            let mut eval_obj = matchers.clone();
+            eval_obj.insert("action".into(), json!("evaluate"));
+            eval_obj.insert("server".into(), json!(tag));
+            dns_rules.push(Value::Object(eval_obj));
+
+            let mut resp_obj = matchers.clone();
+            resp_obj.insert("match_response".into(), json!(true));
+            resp_obj.insert("response_rcode".into(), json!("NOERROR"));
+            resp_obj.insert("action".into(), json!("respond"));
+            dns_rules.push(Value::Object(resp_obj));
+        } else {
+            let mut last_obj = matchers.clone();
+            last_obj.insert("action".into(), json!("route"));
+            last_obj.insert("server".into(), json!(tag));
+            dns_rules.push(Value::Object(last_obj));
+        }
+    }
+}
+
 /// Generates a sing-box v1.12–1.14+ compatible JSON configuration string.
 pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String> {
     let host = settings.proxy_host.trim();
@@ -334,36 +409,49 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }),
     };
 
+    let direct_servers_parsed = parse_dns_servers(&settings.direct_dns_server)?;
+    let mut direct_dns_tags: Vec<String> = Vec::with_capacity(direct_servers_parsed.len());
+    let mut direct_dns_entries: Vec<Value> = Vec::with_capacity(direct_servers_parsed.len());
+    for (idx, (host, port)) in direct_servers_parsed.into_iter().enumerate() {
+        let tag = if direct_dns_tags.is_empty() && idx == 0 {
+            "direct-dns".to_string()
+        } else {
+            format!("direct-dns-{}", idx + 1)
+        };
+        direct_dns_entries.push(json!({
+            "tag": tag,
+            "type": "udp",
+            "server": host,
+            "server_port": port
+        }));
+        direct_dns_tags.push(tag);
+    }
+
+    let proxy_dns_entry = match settings.proxy_dns_protocol {
+        ProxyDnsProtocol::Doh => json!({
+            "tag": "proxy-dns",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "detour": "proxy-out"
+        }),
+        ProxyDnsProtocol::Udp => json!({
+            "tag": "proxy-dns",
+            "type": "udp",
+            "server": "1.1.1.1",
+            "server_port": 53,
+            "detour": "proxy-out"
+        }),
+    };
+
     let (dns_servers, dns_final, has_proxy_dns) = match settings.dns_mode {
-        DnsMode::Direct => (
-            vec![json!({
-                "tag": "direct-dns",
-                "type": "udp",
-                "server": "8.8.8.8",
-                "server_port": 53
-            })],
-            "direct-dns",
-            false,
-        ),
-        DnsMode::Proxy => (
-            vec![
-                json!({
-                    "tag": "proxy-dns",
-                    "type": "udp",
-                    "server": "1.1.1.1",
-                    "server_port": 53,
-                    "detour": "proxy-out"
-                }),
-                json!({
-                    "tag": "direct-dns",
-                    "type": "udp",
-                    "server": "8.8.8.8",
-                    "server_port": 53
-                }),
-            ],
-            "proxy-dns",
-            true,
-        ),
+        DnsMode::Direct => (direct_dns_entries, "direct-dns", false),
+        DnsMode::Proxy => {
+            let mut list = vec![proxy_dns_entry];
+            list.extend(direct_dns_entries);
+            (list, "proxy-dns", true)
+        }
     };
 
     let mut dns_rules: Vec<Value> = Vec::new();
@@ -391,27 +479,35 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
     for rule in settings.traffic_rules.iter().filter(|r| r.enabled) {
         let compiled = compile_traffic_rule(rule)?;
 
-        // Mirror domain matchers into dns.rules so Direct domains don't leak/fail through proxy-dns
-        // and Proxy domains resolve through proxy-dns when available.
-        let target_dns = match rule.action {
-            RuleAction::Direct => Some("direct-dns"),
-            RuleAction::Proxy if has_proxy_dns => Some("proxy-dns"),
-            _ => None,
-        };
-        if let (Some(server_tag), Some(map)) = (target_dns, compiled.as_object()) {
-            let mut dns_obj = Map::new();
+        // Mirror domain matchers into dns.rules so Direct domains resolve through direct DNS
+        // (with sequential fallback when multiple servers are listed) and Proxy domains use proxy-dns.
+        if let Some(map) = compiled.as_object() {
+            let mut dns_matchers = Map::new();
             for key in ["domain", "domain_suffix", "domain_keyword"] {
                 if let Some(val) = map.get(key) {
-                    dns_obj.insert(key.into(), val.clone());
+                    dns_matchers.insert(key.into(), val.clone());
                 }
             }
-            if !dns_obj.is_empty() {
-                dns_obj.insert("server".into(), json!(server_tag));
-                dns_rules.push(Value::Object(dns_obj));
+            if !dns_matchers.is_empty() {
+                match rule.action {
+                    RuleAction::Direct => {
+                        push_direct_dns_rules(&mut dns_rules, &dns_matchers, &direct_dns_tags);
+                    }
+                    RuleAction::Proxy if has_proxy_dns => {
+                        dns_matchers.insert("server".into(), json!("proxy-dns"));
+                        dns_rules.push(Value::Object(dns_matchers));
+                    }
+                    _ => {}
+                }
             }
         }
 
         route_rules.push(compiled);
+    }
+
+    // In Direct DNS mode with multiple servers, apply sequential fallback for all remaining queries.
+    if !has_proxy_dns && direct_dns_tags.len() > 1 {
+        push_direct_dns_rules(&mut dns_rules, &Map::new(), &direct_dns_tags);
     }
 
     let names_vec: Vec<String> = proxy_names.into_iter().collect();
@@ -733,5 +829,76 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_traffic_rule(&bad).is_err());
+    }
+
+    #[test]
+    fn proxy_dns_supports_doh_and_udp_and_custom_direct_dns() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.dns_mode = DnsMode::Proxy;
+        settings.proxy_dns_protocol = ProxyDnsProtocol::Doh;
+        settings.direct_dns_server = "10.10.0.5:5353".into();
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(val["dns"]["servers"][0]["type"], "https");
+        assert_eq!(val["dns"]["servers"][0]["server"], "1.1.1.1");
+        assert_eq!(val["dns"]["servers"][0]["server_port"], 443);
+        assert_eq!(val["dns"]["servers"][0]["path"], "/dns-query");
+        assert_eq!(val["dns"]["servers"][0]["detour"], "proxy-out");
+        assert_eq!(val["dns"]["servers"][1]["server"], "10.10.0.5");
+        assert_eq!(val["dns"]["servers"][1]["server_port"], 5353);
+
+        settings.proxy_dns_protocol = ProxyDnsProtocol::Udp;
+        settings.direct_dns_server = "192.168.1.1".into();
+        let text2 = generate_singbox_config(&settings).unwrap();
+        let val2: Value = serde_json::from_str(&text2).unwrap();
+        assert_eq!(val2["dns"]["servers"][0]["type"], "udp");
+        assert_eq!(val2["dns"]["servers"][0]["server_port"], 53);
+        assert_eq!(val2["dns"]["servers"][1]["server"], "192.168.1.1");
+        assert_eq!(val2["dns"]["servers"][1]["server_port"], 53);
+
+        settings.direct_dns_server = "   ".into();
+        assert!(generate_singbox_config(&settings).is_err());
+    }
+
+    #[test]
+    fn multiple_direct_dns_servers_generate_sequential_fallback() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.dns_mode = DnsMode::Proxy;
+        settings.direct_dns_server = "10.10.0.5\n192.168.1.1:5353; 8.8.8.8, 1.1.1.1".into();
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Internal".into(),
+            applications: String::new(),
+            target_hosts: "*.bki.ir".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        let servers = val["dns"]["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 5); // proxy-dns + 4 direct DNS servers
+        assert_eq!(servers[1]["tag"], "direct-dns");
+        assert_eq!(servers[1]["server"], "10.10.0.5");
+        assert_eq!(servers[2]["tag"], "direct-dns-2");
+        assert_eq!(servers[2]["server"], "192.168.1.1");
+        assert_eq!(servers[2]["server_port"], 5353);
+        assert_eq!(servers[3]["tag"], "direct-dns-3");
+        assert_eq!(servers[4]["tag"], "direct-dns-4");
+
+        let dns_rules = val["dns"]["rules"].as_array().unwrap();
+        assert_eq!(dns_rules[0]["action"], "evaluate");
+        assert_eq!(dns_rules[0]["server"], "direct-dns");
+        assert_eq!(dns_rules[1]["match_response"], true);
+        assert_eq!(dns_rules[1]["response_rcode"], "NOERROR");
+        assert_eq!(dns_rules[1]["action"], "respond");
+        assert_eq!(dns_rules.last().unwrap()["action"], "route");
+        assert_eq!(dns_rules.last().unwrap()["server"], "direct-dns-4");
     }
 }

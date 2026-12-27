@@ -42,9 +42,9 @@ impl Default for MatchBy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DnsMode {
-    /// Route DNS through direct outbound (8.8.8.8).
+    /// Route DNS through direct DNS server.
     Direct,
-    /// Route DNS through upstream proxy outbound (1.1.1.1).
+    /// Route DNS through upstream proxy (DoH over TCP or UDP).
     Proxy,
 }
 
@@ -52,6 +52,24 @@ impl Default for DnsMode {
     fn default() -> Self {
         Self::Proxy
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyDnsProtocol {
+    /// DNS over HTTPS (`https://1.1.1.1/dns-query` over TCP/443). Works even when UDP is unsupported.
+    Doh,
+    /// Plain UDP DNS (`1.1.1.1:53`). Requires UDP support on the upstream proxy.
+    Udp,
+}
+
+impl Default for ProxyDnsProtocol {
+    fn default() -> Self {
+        Self::Doh
+    }
+}
+
+pub fn default_direct_dns_server() -> String {
+    "8.8.8.8".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +174,9 @@ pub struct AppSettings {
     pub proxy_protocol: ProxyProtocol,
     pub routing_mode: RoutingMode,
     pub dns_mode: DnsMode,
+    pub proxy_dns_protocol: ProxyDnsProtocol,
+    #[serde(default = "default_direct_dns_server")]
+    pub direct_dns_server: String,
     pub bypass_private_ips: bool,
     pub block_quic_on_http: bool,
     pub tun_interface_name: String,
@@ -174,6 +195,8 @@ impl Default for AppSettings {
             proxy_protocol: ProxyProtocol::Socks5,
             routing_mode: RoutingMode::Whitelist,
             dns_mode: DnsMode::Proxy,
+            proxy_dns_protocol: ProxyDnsProtocol::Doh,
+            direct_dns_server: default_direct_dns_server(),
             bypass_private_ips: true,
             block_quic_on_http: true,
             tun_interface_name: default_tun_interface_name().to_string(),

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const MAX_LOG_LINES: usize = 2000;
 
@@ -270,7 +271,12 @@ impl SingBoxRunner {
     }
 
     pub fn start(&mut self, base_dir: &Path, settings: &AppSettings) -> Result<(), String> {
+        let had_running = self.child.is_some();
         self.stop();
+        if had_running {
+            // Give the OS (especially Windows Wintun) time to fully release the TUN adapter.
+            thread::sleep(Duration::from_millis(600));
+        }
 
         let bin = sing_box_binary_name();
         let core_path = find_sing_box_binary(base_dir).ok_or_else(|| {
