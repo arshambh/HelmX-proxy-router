@@ -7,11 +7,8 @@ use std::collections::BTreeSet;
 /// Generates a sing-box v1.12–1.14+ compatible JSON configuration string.
 pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String> {
     let host = settings.proxy_host.trim();
-    if host.is_empty() {
-        return Err("Proxy host cannot be empty.".to_string());
-    }
-    if settings.proxy_port == 0 {
-        return Err("Proxy port must be between 1 and 65535.".to_string());
+    if host.is_empty() || settings.proxy_port == 0 {
+        return Err("Please enter both proxy IP/host and port (1-65535).".to_string());
     }
     let tun_name = settings.tun_interface_name.trim();
     if tun_name.is_empty() {
@@ -224,6 +221,8 @@ mod tests {
     #[test]
     fn whitelist_routes_selected_to_proxy_and_defaults_direct() {
         let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
         settings.routing_mode = RoutingMode::Whitelist;
         settings.rules.push(ProcessRule {
             enabled: true,
@@ -251,6 +250,8 @@ mod tests {
     #[test]
     fn blacklist_routes_selected_direct_and_defaults_proxy() {
         let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
         settings.routing_mode = RoutingMode::Blacklist;
         settings.proxy_protocol = ProxyProtocol::Http;
         settings.rules.push(ProcessRule {
@@ -266,5 +267,12 @@ mod tests {
         assert_eq!(val["outbounds"][1]["type"], "http");
         assert!(text.contains("C:\\\\Apps\\\\local.exe"));
         assert!(text.contains("\"action\": \"reject\""));
+    }
+
+    #[test]
+    fn missing_proxy_host_or_port_returns_error() {
+        let settings = AppSettings::default();
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("IP/host") && err.contains("port"));
     }
 }

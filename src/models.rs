@@ -111,8 +111,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            proxy_host: "127.0.0.1".to_string(),
-            proxy_port: 10810,
+            proxy_host: String::new(),
+            proxy_port: 0,
             proxy_protocol: ProxyProtocol::Socks5,
             routing_mode: RoutingMode::Whitelist,
             dns_mode: DnsMode::Proxy,

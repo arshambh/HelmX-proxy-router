@@ -6,7 +6,7 @@
 - **UI Framework:** `eframe` / `egui` (`0.38.1`) — English-only, native desktop, no WebView2 or .NET runtime required
 - **Core Engine:** `sing-box` (`v1.14.11`, located in `core/sing-box[.exe]` or on `PATH`)
 - **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd`, `raw-window-handle` (`0.6.2`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`)
-- **Goal:** Lightweight cross-platform rule-based proxy router that creates a `sing-box` TUN interface (`HelmxTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routes traffic to a local upstream proxy (default `127.0.0.1:10810`, SOCKS5 or HTTP). Designed to start with per-process rules and expand cleanly to IP/CIDR, port, protocol (TCP/UDP), and domain rules.
+- **Goal:** Lightweight cross-platform rule-based proxy router that creates a `sing-box` TUN interface (`HelmxTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routes traffic to a user-configured upstream proxy (SOCKS5 or HTTP; no hardcoded default IP/port — saved in `config/rules.json` and required before starting). Designed to start with per-process rules and expand cleanly to IP/CIDR, port, protocol (TCP/UDP), and domain rules.
 
 ## 2. Folder Structure
 ```text

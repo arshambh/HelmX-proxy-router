@@ -4,7 +4,7 @@
 
 # Helmx
 
-A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local proxy (default **`127.0.0.1:10810` SOCKS5**), powered by **`sing-box` TUN**.
+A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local or remote SOCKS5/HTTP proxy, powered by **`sing-box` TUN**.
 
 `Helmx` targets **Windows**, **Linux**, and **macOS** (Apple Silicon & Intel) as a native executable with **no .NET Runtime and no WebView2 required**. It delegates packet capture, TUN routing, DNS hijacking, and upstream forwarding to **`sing-box`**, keeping networking fast, stable, and cleanly decoupled from the UI.
 
@@ -18,7 +18,7 @@ A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** 
 - **Flexible process matching:** Match by executable **Name** (e.g. `chrome.exe`) or **Full Path** (useful when two apps share the same executable name).
 - **Built-in process picker:** Browse a searchable, grouped list of currently running processes (with instance counts), pick an `.exe` via file dialog, or type a name/path manually.
 - **Clean path display:** Long executable paths are middle-truncated (`…`) so action buttons stay visible, with full-path monospace tooltips on hover.
-- **Upstream proxy flexibility:** Supports **SOCKS5** (default) and **HTTP** upstream proxies on any `host:port`, plus optional UDP/443 (QUIC) rejection when using HTTP proxies.
+- **Upstream proxy flexibility:** Supports **SOCKS5** and **HTTP** upstream proxies on any `host:port`, with optional UDP/443 (QUIC) rejection when using HTTP proxies. No default IP or port is pre-filled — enter your proxy address on first launch and `Helmx` saves and reloads it automatically from `config/rules.json`.
 - **DNS control:** Route DNS queries through the upstream proxy (`1.1.1.1` via `proxy-out`) or directly (`8.8.8.8`), using `hijack-dns` to avoid TUN DNS loops.
 - **Loop prevention:** Automatically routes `sing-box.exe`, `helmx.exe`, configured upstream VPN executables (including **Arman VPN**), and private/LAN IP ranges (`ip_is_private: true`) directly.
 - **Crash-safe teardown:** On **Windows**, attaches `sing-box` to a **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so closing or crashing `Helmx` immediately terminates `sing-box`. On **Linux/macOS**, sends `SIGTERM` on stop/exit for clean TUN teardown (falling back to `SIGKILL` after 2s).
@@ -57,8 +57,9 @@ dist/
    - Keep Arman VPN connected so `arman-vpn-core.exe` serves SOCKS5 on **`127.0.0.1:10810`**.
 2. **Launch Helmx:**
    - Run `dist\helmx.exe` and approve the Administrator (UAC) prompt.
-3. **Configure rules:**
-   - Confirm the top bar shows `SOCKS5`, `127.0.0.1`, `10810`.
+3. **Configure proxy & rules:**
+   - Enter your upstream proxy **IP/host** and **port** in the top bar (for example `127.0.0.1` and `10810` when using Arman VPN; no default is pre-filled — `Helmx` remembers your values for future launches in `config/rules.json`).
+   - If IP/host or port is empty or invalid, clicking **Start TUN**, **Apply & Restart**, or **Check Config** prompts you to enter both.
    - Choose **`Whitelist`** (only listed apps use proxy) or **`Blacklist`** (all apps use proxy except listed).
    - Add apps from **Running Processes**, via **Browse .exe...**, or manually in **Rules**.
 4. **Start routing:**

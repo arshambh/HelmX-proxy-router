@@ -132,7 +132,11 @@ impl HelmxApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let base_dir = app_base_dir();
         let settings = load_settings(&base_dir);
-        let port_text = settings.proxy_port.to_string();
+        let port_text = if settings.proxy_port > 0 {
+            settings.proxy_port.to_string()
+        } else {
+            String::new()
+        };
         let running_processes = list_running_processes();
         let main_hwnd = extract_win32_hwnd(cc);
         let tray = TrayController::start(cc.egui_ctx.clone(), main_hwnd);
@@ -341,6 +345,19 @@ impl HelmxApp {
         }
     }
 
+    fn validate_proxy_input(&mut self) -> Result<(), String> {
+        let host = self.settings.proxy_host.trim();
+        let port_parsed = self.port_text.trim().parse::<u16>().ok().filter(|&p| p > 0);
+        if host.is_empty() || port_parsed.is_none() {
+            let msg = "Please enter both proxy IP/host and port (1-65535).".to_string();
+            self.status_message = Some((msg.clone(), true));
+            return Err(msg);
+        }
+        self.settings.proxy_host = host.to_string();
+        self.settings.proxy_port = port_parsed.unwrap();
+        Ok(())
+    }
+
     fn persist(&mut self) {
         if let Err(e) = save_settings(&self.base_dir, &self.settings) {
             self.status_message = Some((e, true));
@@ -546,6 +563,7 @@ impl HelmxApp {
                         }
                         if self.runner.is_dirty(&self.settings)
                             && ui.button("Apply & Restart").clicked()
+                            && self.validate_proxy_input().is_ok()
                         {
                             self.persist();
                             match self.runner.start(&self.base_dir, &self.settings) {
@@ -556,7 +574,9 @@ impl HelmxApp {
                                 Err(e) => self.status_message = Some((e, true)),
                             }
                         }
-                    } else if ui.button("Start TUN").clicked() {
+                    } else if ui.button("Start TUN").clicked()
+                        && self.validate_proxy_input().is_ok()
+                    {
                         self.persist();
                         match self.runner.start(&self.base_dir, &self.settings) {
                             Ok(()) => {
@@ -632,19 +652,22 @@ impl HelmxApp {
                     });
 
                 let host_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.proxy_host).desired_width(120.0),
+                    egui::TextEdit::singleline(&mut self.settings.proxy_host)
+                        .hint_text("IP / host")
+                        .desired_width(120.0),
                 );
                 if host_resp.changed() {
                     self.persist();
                 }
                 ui.label(":");
-                let port_resp =
-                    ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(64.0));
-                if port_resp.changed()
-                    && let Ok(port) = self.port_text.trim().parse::<u16>()
-                    && port > 0
-                {
-                    self.settings.proxy_port = port;
+                let port_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.port_text)
+                        .hint_text("Port")
+                        .desired_width(64.0),
+                );
+                if port_resp.changed() {
+                    let trimmed = self.port_text.trim();
+                    self.settings.proxy_port = trimmed.parse::<u16>().unwrap_or(0);
                     self.persist();
                 }
 
@@ -767,7 +790,10 @@ impl HelmxApp {
                     self.add_rule(name, Some(path), MatchBy::FullPath);
                 }
             }
-            if ui.button("Check Config").clicked() {
+            if ui.button("Check Config").clicked()
+                && self.validate_proxy_input().is_ok()
+            {
+                self.persist();
                 match self.runner.check_config(&self.base_dir, &self.settings) {
                     Ok(msg) => self.status_message = Some((msg, false)),
                     Err(e) => self.status_message = Some((e, true)),
