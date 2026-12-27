@@ -12,8 +12,9 @@
 ```text
 Helmx/
   Cargo.toml                 # Package metadata ("helmx"), optimized release profile
-  build.rs                   # Embeds Windows UAC manifest (RequireAdministrator in release)
+  build.rs                   # Embeds Windows icon, version info (from CARGO_PKG_VERSION) & UAC manifest
   build-release.bat          # One-click Windows release builder -> dist/helmx.exe
+  .github/workflows/release.yml # Manual-only (workflow_dispatch) versioned release workflow
   README.md                  # User setup and usage guide
   AGENTS.md                  # Project guidelines for contributors & agents
   src/

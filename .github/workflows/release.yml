@@ -1,0 +1,145 @@
+name: Manual Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0 or v0.2.0)"
+        required: true
+        type: string
+      sing_box_version:
+        description: "sing-box version to bundle (Windows amd64)"
+        required: false
+        default: "1.14.11"
+        type: string
+      bundle_sing_box:
+        description: "Bundle sing-box.exe inside the zip package"
+        required: false
+        default: true
+        type: boolean
+      create_release:
+        description: "Publish a GitHub Release with tag v<version>"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate and normalize version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SING_BOX_VERSION: ${{ inputs.sing_box_version }}
+        run: |
+          $raw = $env:INPUT_VERSION.Trim()
+          if ($raw -notmatch '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid version format '$raw'. Expected semver such as 0.2.0 or v0.2.0."
+          }
+          $ver = $raw -replace '^v', ''
+          $tag = "v$ver"
+          $sbVer = ($env:INPUT_SING_BOX_VERSION.Trim()) -replace '^v', ''
+          if ($sbVer -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid sing-box version format '$sbVer'."
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "sing_box_version=$sbVer" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved version=$ver tag=$tag sing_box_version=$sbVer"
+
+      - name: Stamp version in Cargo.toml
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $path = "Cargo.toml"
+          $text = Get-Content $path -Raw
+          $updated = [regex]::Replace($text, '(?m)^version\s*=\s*"[^"]+"', "version = `"$env:RELEASE_VERSION`"", 1)
+          Set-Content -Path $path -Value $updated -NoNewline -Encoding UTF8
+          Get-Content $path | Select-Object -First 8
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package versioned outputs
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          SING_BOX_VER: ${{ steps.ver.outputs.sing_box_version }}
+          BUNDLE_SING_BOX: ${{ inputs.bundle_sing_box }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseName = "helmx-$env:RELEASE_TAG-windows-x64"
+          $pkgDir = "release-out\$baseName"
+          New-Item -ItemType Directory -Force -Path $pkgDir, "release-out\artifacts" | Out-Null
+
+          $builtExe = "target\x86_64-pc-windows-msvc\release\helmx.exe"
+          Copy-Item $builtExe (Join-Path $pkgDir "helmx.exe") -Force
+          Copy-Item $builtExe "release-out\artifacts\$baseName.exe" -Force
+          Copy-Item "README.md" (Join-Path $pkgDir "README.md") -Force
+
+          if ($env:BUNDLE_SING_BOX -eq 'true') {
+            $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$env:SING_BOX_VER/sing-box-$env:SING_BOX_VER-windows-amd64.zip"
+            Write-Host "Downloading sing-box v$env:SING_BOX_VER..."
+            $sbZip = "release-out\sing-box.zip"
+            Invoke-WebRequest -Uri $sbUrl -OutFile $sbZip -TimeoutSec 120
+            Expand-Archive -Path $sbZip -DestinationPath "release-out\sb-tmp" -Force
+            $coreDir = Join-Path $pkgDir "core"
+            New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+            $sbExe = Get-ChildItem "release-out\sb-tmp" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+            if (-not $sbExe) { throw "sing-box.exe not found inside downloaded archive." }
+            Copy-Item $sbExe.FullName (Join-Path $coreDir "sing-box.exe") -Force
+            Get-ChildItem "release-out\sb-tmp" -Recurse -Filter "*.dll" | ForEach-Object {
+              Copy-Item $_.FullName (Join-Path $coreDir $_.Name) -Force
+            }
+          }
+
+          $zipPath = "release-out\artifacts\$baseName.zip"
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath -Force
+
+          $sums = Get-ChildItem "release-out\artifacts\*" -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          Set-Content -Path "release-out\artifacts\SHA256SUMS.txt" -Value ($sums -join "`n") -Encoding UTF8
+          Get-ChildItem "release-out\artifacts" | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: helmx-${{ steps.ver.outputs.tag }}-windows-x64
+          path: release-out/artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Helmx ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            release-out/artifacts/*.zip
+            release-out/artifacts/*.exe
+            release-out/artifacts/SHA256SUMS.txt

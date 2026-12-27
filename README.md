@@ -129,6 +129,14 @@ cargo test
 cargo build --release
 ```
 
+### Manual GitHub Actions Release Build
+This repository includes a manual-only workflow at `.github/workflows/release.yml` (`workflow_dispatch`, never runs automatically).
+
+To build a versioned release from GitHub:
+1. Open the **Actions** tab → **Manual Release Build** → **Run workflow**.
+2. Enter the **version** (e.g. `0.2.0` or `v0.2.0`), optionally adjust `sing_box_version` or uncheck `bundle_sing_box` / `create_release`.
+3. Download the versioned `.zip`, standalone `.exe`, and `SHA256SUMS.txt` from the workflow **Artifacts** (and from **Releases** when `create_release` is enabled).
+
 ### Validate Generated Config Manually
 ```powershell
 .\core\sing-box.exe check -c .\dist\config\singbox-runtime.json

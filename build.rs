@@ -7,6 +7,16 @@ fn main() {
             "asInvoker"
         };
 
+        let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
+        let core_ver = pkg_version.split('-').next().unwrap_or("0.1.0");
+        let mut parts = core_ver.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
+        let asm_version = format!(
+            "{}.{}.{}.0",
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        );
+
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/helmx.ico");
         res.set("ProductName", "Helmx");
@@ -15,7 +25,7 @@ fn main() {
         res.set("OriginalFilename", "helmx.exe");
         res.set_manifest(&format!(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.1.0.0" processorArchitecture="*" name="Helmx" type="win32"/>
+  <assemblyIdentity version="{asm_version}" processorArchitecture="*" name="Helmx" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
