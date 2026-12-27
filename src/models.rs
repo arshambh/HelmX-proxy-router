@@ -1,0 +1,197 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutingMode {
+    /// Only listed enabled processes go through the proxy; all others go direct.
+    Whitelist,
+    /// All processes go through the proxy except listed enabled processes (which go direct).
+    Blacklist,
+}
+
+impl Default for RoutingMode {
+    fn default() -> Self {
+        Self::Whitelist
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyProtocol {
+    Socks5,
+    Http,
+}
+
+impl Default for ProxyProtocol {
+    fn default() -> Self {
+        Self::Socks5
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchBy {
+    Name,
+    FullPath,
+}
+
+impl Default for MatchBy {
+    fn default() -> Self {
+        Self::Name
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DnsMode {
+    /// Route DNS through direct outbound (8.8.8.8).
+    Direct,
+    /// Route DNS through upstream proxy outbound (1.1.1.1).
+    Proxy,
+}
+
+impl Default for DnsMode {
+    fn default() -> Self {
+        Self::Proxy
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseBehavior {
+    Ask,
+    MinimizeToTray,
+    Exit,
+}
+
+impl Default for CloseBehavior {
+    fn default() -> Self {
+        Self::Ask
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessRule {
+    pub enabled: bool,
+    pub name: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub match_by: MatchBy,
+}
+
+impl ProcessRule {
+    pub fn display_key(&self) -> String {
+        match self.match_by {
+            MatchBy::FullPath => self
+                .path
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&self.name)
+                .to_lowercase(),
+            MatchBy::Name => self.name.to_lowercase(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub proxy_host: String,
+    pub proxy_port: u16,
+    pub proxy_protocol: ProxyProtocol,
+    pub routing_mode: RoutingMode,
+    pub dns_mode: DnsMode,
+    pub bypass_private_ips: bool,
+    pub block_quic_on_http: bool,
+    pub tun_interface_name: String,
+    pub close_behavior: CloseBehavior,
+    pub excluded_core_processes: Vec<String>,
+    pub rules: Vec<ProcessRule>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            proxy_host: "127.0.0.1".to_string(),
+            proxy_port: 10810,
+            proxy_protocol: ProxyProtocol::Socks5,
+            routing_mode: RoutingMode::Whitelist,
+            dns_mode: DnsMode::Proxy,
+            bypass_private_ips: true,
+            block_quic_on_http: true,
+            tun_interface_name: "HelmxTun".to_string(),
+            close_behavior: CloseBehavior::Ask,
+            excluded_core_processes: default_excluded_processes(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+pub fn default_excluded_processes() -> Vec<String> {
+    let mut list = vec![
+        "arman-vpn.exe".to_string(),
+        "arman-vpn-core.exe".to_string(),
+        "arman-vpn-tun.exe".to_string(),
+        "aether.exe".to_string(),
+        "sing-box.exe".to_string(),
+    ];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(file_name) = exe.file_name().and_then(|s| s.to_str())
+    {
+        let lower = file_name.to_string();
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(&lower)) {
+            list.push(lower);
+        }
+    }
+    list
+}
+
+pub fn app_base_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn settings_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("config").join("rules.json")
+}
+
+pub fn runtime_config_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("config").join("singbox-runtime.json")
+}
+
+pub fn find_sing_box_binary(base_dir: &Path) -> Option<PathBuf> {
+    let candidates = [
+        base_dir.join("core").join("sing-box.exe"),
+        base_dir.join("sing-box.exe"),
+        PathBuf::from("core").join("sing-box.exe"),
+        PathBuf::from("sing-box.exe"),
+        // Helpful when running `cargo run` from target/debug or target/release
+        base_dir.join("..").join("..").join("core").join("sing-box.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn load_settings(base_dir: &Path) -> AppSettings {
+    let path = settings_path(base_dir);
+    if !path.is_file() {
+        return AppSettings::default();
+    }
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<AppSettings>(&text).unwrap_or_default(),
+        Err(_) => AppSettings::default(),
+    }
+}
+
+pub fn save_settings(base_dir: &Path, settings: &AppSettings) -> Result<PathBuf, String> {
+    let path = settings_path(base_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config directory: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("Failed to write temp settings: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Failed to save settings: {e}"))?;
+    Ok(path)
+}

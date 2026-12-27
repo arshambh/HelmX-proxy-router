@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="assets/helmx.png" alt="Helmx Icon" width="96" height="96" />
+</p>
+
+# Helmx
+
+A lightweight, standalone Windows desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local proxy (default **`127.0.0.1:10810` SOCKS5**), powered by **`sing-box` TUN**.
+
+`Helmx` runs as a single ~10 MB native executable with **no .NET Runtime and no WebView2 required**. It delegates packet capture, TUN routing, DNS hijacking, and upstream forwarding to **`sing-box`**, keeping networking fast, stable, and cleanly decoupled from the UI.
+
+---
+
+## Features
+
+- **Per-process routing (`Whitelist` & `Blacklist`):**
+  - **Whitelist mode (default):** Only enabled processes in your list are routed through the upstream proxy; everything else connects directly.
+  - **Blacklist mode:** All system traffic is routed through the upstream proxy *except* enabled processes in your list, which bypass directly.
+- **Flexible process matching:** Match by executable **Name** (e.g. `chrome.exe`) or **Full Path** (useful when two apps share the same executable name).
+- **Built-in process picker:** Browse a searchable, grouped list of currently running processes (with instance counts), pick an `.exe` via file dialog, or type a name/path manually.
+- **Clean path display:** Long executable paths are middle-truncated (`…`) so action buttons stay visible, with full-path monospace tooltips on hover.
+- **Upstream proxy flexibility:** Supports **SOCKS5** (default) and **HTTP** upstream proxies on any `host:port`, plus optional UDP/443 (QUIC) rejection when using HTTP proxies.
+- **DNS control:** Route DNS queries through the upstream proxy (`1.1.1.1` via `proxy-out`) or directly (`8.8.8.8`), using `hijack-dns` to avoid TUN DNS loops.
+- **Loop prevention:** Automatically routes `sing-box.exe`, `helmx.exe`, configured upstream VPN executables (including **Arman VPN**), and private/LAN IP ranges (`ip_is_private: true`) directly.
+- **Crash-safe teardown:** Attaches `sing-box.exe` to a Windows **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so closing or crashing `Helmx` immediately terminates `sing-box.exe` and removes the `HelmxTun` adapter.
+- **Pre-flight config validation:** Runs `sing-box.exe check -c config/singbox-runtime.json` before starting TUN, and includes a manual **Check Config** button.
+- **Live logs & dirty-state tracking:** Streams `sing-box` stdout/stderr into the **Logs** tab and shows an **Apply & Restart** button whenever rules or settings change while TUN is active.
+- **System tray support:** Clicking the window close button (`X`) prompts you to choose **Minimize to Tray** or **Exit** (with a **Remember my choice** checkbox, changeable anytime under **Settings & Exclusions**). Left-click/double-click the tray icon to restore the window, or right-click → **Exit** to shut down `Helmx` and stop `sing-box.exe` completely.
+- **Embedded UAC manifest & icon:** Release builds automatically prompt for Administrator privileges and carry an embedded application icon (and matching window/taskbar icon).
+
+---
+
+## Directory Layout (Runtime / Portable)
+
+```text
+dist/
+├── helmx.exe                 # Standalone Rust GUI (requires Administrator)
+├── core/
+│   ├── sing-box.exe          # sing-box v1.14.11 (Windows amd64)
+│   └── libcronet.dll         # Bundled alongside sing-box
+└── config/                   # Created automatically on first save / start
+    ├── rules.json            # Your saved rules and settings
+    └── singbox-runtime.json  # Generated sing-box v1.14+ configuration
+```
+
+---
+
+## Quick Start with Arman VPN
+
+1. **In Arman VPN:**
+   - **Turn OFF TUN mode.**
+   - Leave **System Proxy** cleared/off.
+   - Keep Arman VPN connected so `arman-vpn-core.exe` serves SOCKS5 on **`127.0.0.1:10810`**.
+2. **Launch Helmx:**
+   - Run `dist\helmx.exe` and approve the Administrator (UAC) prompt.
+3. **Configure rules:**
+   - Confirm the top bar shows `SOCKS5`, `127.0.0.1`, `10810`.
+   - Choose **`Whitelist`** (only listed apps use proxy) or **`Blacklist`** (all apps use proxy except listed).
+   - Add apps from **Running Processes**, via **Browse .exe...**, or manually in **Rules**.
+4. **Start routing:**
+   - Click **Start TUN**. Status switches to `● Running (PID ...)`.
+   - Check the **Logs** tab if you want to inspect `sing-box` startup or connection messages.
+5. **Apply changes:**
+   - After modifying rules or settings while running, click **Apply & Restart**.
+
+> **Important:** Never leave **two TUN adapters** enabled at the same time (e.g., Arman VPN TUN + Helmx TUN). Doing so causes routing conflicts and loops.
+
+---
+
+## Loop Prevention Exclusions
+
+By default, the following processes are always routed to `direct-out` before any Whitelist/Blacklist rules are evaluated:
+
+- `arman-vpn.exe`
+- `arman-vpn-core.exe`
+- `arman-vpn-tun.exe`
+- `aether.exe`
+- `sing-box.exe` *(locked; cannot be removed)*
+- `helmx.exe`
+
+You can manage additional exclusions (for example `xray.exe` or `v2ray.exe` if you use a different upstream client) under **Settings & Exclusions**.
+
+---
+
+## Source Structure
+
+```text
+Helmx/
+├── Cargo.toml                # Package metadata ("helmx"), dependencies & release profile
+├── build.rs                  # Embeds Windows icon, version info & UAC manifest
+├── build-release.bat         # One-click Windows release build -> dist\helmx.exe
+├── AGENTS.md                 # Architecture rules & contributor guidelines
+├── README.md                 # Documentation
+├── assets/
+│   ├── helmx.png             # App icon (also embedded into the egui window viewport)
+│   └── helmx.ico             # Multi-resolution Windows executable icon (16–256px)
+└── src/
+    ├── main.rs               # Entry point (no console window in release) & viewport icon
+    ├── models.rs             # Settings/rule structs & atomic JSON persistence
+    ├── config_gen.rs         # Pure sing-box v1.12–1.14+ JSON generator + unit tests
+    ├── job_object.rs         # Windows Job Object & elevation detection
+    ├── process_list.rs       # Running process enumeration via sysinfo
+    ├── runner.rs             # sing-box check/start/stop lifecycle & log buffer
+    ├── tray.rs               # Native Win32 system tray icon & menu (Shell_NotifyIconW)
+    └── app.rs                # egui UI (Rules, Running Processes, Settings, Logs)
+```
+
+---
+
+## Building from Source
+
+### Prerequisites
+- Windows 10/11 (`x86_64`)
+- Rust toolchain (`x86_64-pc-windows-msvc`, e.g. via `rustup`)
+- Visual Studio C++ Build Tools (MSVC linker + Windows SDK)
+- `sing-box` Windows amd64 binary placed in `core\sing-box.exe` (download from [SagerNet/sing-box Releases](https://github.com/SagerNet/sing-box/releases))
+
+### One-Click Release Build
+Double-click **`build-release.bat`**. It automatically:
+1. Adds `%USERPROFILE%\.cargo\bin` to `PATH`.
+2. Runs `cargo build --release`.
+3. Copies `target\release\helmx.exe` to `dist\helmx.exe` and syncs `core\*` to `dist\core\`.
+
+*(If `dist\helmx.exe` is currently running, close it first so the file can be overwritten.)*
+
+### Manual Commands
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo test
+cargo build --release
+```
+
+### Validate Generated Config Manually
+```powershell
+.\core\sing-box.exe check -c .\dist\config\singbox-runtime.json
+```
+
+---
+
+## Troubleshooting
+
+- **`Missing core\sing-box.exe`:** Make sure `core\sing-box.exe` (and `libcronet.dll` if present in the release zip) sits next to `helmx.exe`.
+- **`Not running as Administrator` warning:** Release builds automatically request elevation. If you run a debug build via `cargo run`, launch your terminal as Administrator to start TUN.
+- **Traffic loops / connections fail immediately:** Ensure your upstream VPN client's own TUN mode is OFF and its core process name is listed in **Settings & Exclusions**.
+- **HTTP proxy & UDP / QUIC:** HTTP proxies do not carry UDP traffic. Keep **"Reject UDP/443 (QUIC) for proxied traffic when using HTTP proxy"** enabled so browsers fall back to TCP, or prefer a **SOCKS5** upstream port.
+- **Windows DNS Client (`svchost.exe`):** Windows often routes app DNS lookups through `svchost.exe`. If blocked domains fail to resolve in Whitelist mode, switch **DNS mode** to **Proxy DNS (`1.1.1.1`)** under **Settings & Exclusions**.
+- **`Could not overwrite dist\helmx.exe` in `build-release.bat`:** Close the running `Helmx` window and re-run the script.
+
+---
+
+## Roadmap
+
+- IP / CIDR routing rules (`ip_cidr`)
+- Port and port-range rules (`port`, `port_range`)
+- Protocol rules (`tcp` / `udp`)
+- Domain & domain-suffix rules (`domain`, `domain_suffix`)
+- Multiple saved rule profiles
+- ~~System tray integration (minimize to tray)~~ *(implemented)*
+- Live active-connection monitor via `sing-box` Clash API
+
+---
+
+## Acknowledgments
+
+- Powered by [sing-box](https://github.com/SagerNet/sing-box).
+- UI built with [egui / eframe](https://github.com/emilk/egui).
