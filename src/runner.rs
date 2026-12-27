@@ -11,18 +11,144 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-const MAX_LOG_LINES: usize = 600;
+const MAX_LOG_LINES: usize = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub timestamp: String,
+    pub level: LogLevel,
+    pub message: String,
+    pub clean_line: String,
+}
+
+/// Strips ANSI CSI escape sequences (e.g. `\x1b[31m`, `\x1b[38;5;95m`, `\x1b[0m`).
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parses a raw log line (from `sing-box` or Helmx's manager) into a clean `LogEntry`.
+pub fn parse_log_entry(raw: &str) -> LogEntry {
+    let clean = strip_ansi(raw).trim_end().to_string();
+
+    // Format from sing-box:
+    // "+0330 2026-12-27 16:25:19 ERROR [2844881999 5.0s] connection: ..."
+    let parts: Vec<&str> = clean.splitn(5, ' ').collect();
+    if parts.len() == 5
+        && (parts[0].starts_with('+') || parts[0].starts_with('-'))
+        && parts[1].contains('-')
+        && parts[2].contains(':')
+    {
+        let level_opt = match parts[3].to_ascii_uppercase().as_str() {
+            "ERROR" | "FATAL" | "PANIC" => Some(LogLevel::Error),
+            "WARN" | "WARNING" => Some(LogLevel::Warn),
+            "INFO" => Some(LogLevel::Info),
+            "DEBUG" | "TRACE" => Some(LogLevel::Debug),
+            _ => None,
+        };
+        if let Some(level) = level_opt {
+            let timestamp = format!("{} {}", parts[1], parts[2]);
+            let message = parts[4].trim().to_string();
+            let clean_line = format!("{timestamp} {:<5} {message}", level.as_str());
+            return LogEntry {
+                timestamp,
+                level,
+                message,
+                clean_line,
+            };
+        }
+    }
+
+    // Internal Helmx manager lines
+    if let Some(rest) = clean.strip_prefix("[error]") {
+        let message = rest.trim().to_string();
+        return LogEntry {
+            timestamp: String::new(),
+            level: LogLevel::Error,
+            clean_line: format!("ERROR {message}"),
+            message,
+        };
+    }
+    if let Some(rest) = clean.strip_prefix("[warn]") {
+        let message = rest.trim().to_string();
+        return LogEntry {
+            timestamp: String::new(),
+            level: LogLevel::Warn,
+            clean_line: format!("WARN  {message}"),
+            message,
+        };
+    }
+    if let Some(rest) = clean.strip_prefix("[manager]") {
+        let message = rest.trim().to_string();
+        return LogEntry {
+            timestamp: String::new(),
+            level: LogLevel::Info,
+            clean_line: format!("INFO  {message}"),
+            message,
+        };
+    }
+
+    // Fallback level detection
+    let upper = clean.to_ascii_uppercase();
+    let level = if upper.contains("ERROR") || upper.contains("FATAL") || upper.contains("PANIC") {
+        LogLevel::Error
+    } else if upper.contains("WARN") {
+        LogLevel::Warn
+    } else if upper.contains("DEBUG") || upper.contains("TRACE") {
+        LogLevel::Debug
+    } else {
+        LogLevel::Info
+    };
+
+    LogEntry {
+        timestamp: String::new(),
+        level,
+        message: clean.clone(),
+        clean_line: clean,
+    }
+}
 
 fn configure_background_command(cmd: &mut Command) {
+    cmd.env("NO_COLOR", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = cmd;
     }
 }
 
@@ -37,7 +163,7 @@ pub struct SingBoxRunner {
     child: Option<Child>,
     job: Option<ChildJobObject>,
     state: EngineState,
-    logs: Arc<Mutex<VecDeque<String>>>,
+    logs: Arc<Mutex<VecDeque<LogEntry>>>,
     active_settings: Option<AppSettings>,
 }
 
@@ -64,7 +190,7 @@ impl SingBoxRunner {
         self.is_running() && self.active_settings.as_ref() != Some(current)
     }
 
-    pub fn logs_snapshot(&self) -> Vec<String> {
+    pub fn logs_snapshot(&self) -> Vec<LogEntry> {
         self.logs
             .lock()
             .map(|q| q.iter().cloned().collect())
@@ -77,12 +203,16 @@ impl SingBoxRunner {
         }
     }
 
-    fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
+    fn push_log(logs: &Arc<Mutex<VecDeque<LogEntry>>>, line: String) {
+        let entry = parse_log_entry(&line);
+        if entry.message.is_empty() && entry.clean_line.is_empty() {
+            return;
+        }
         if let Ok(mut q) = logs.lock() {
             if q.len() >= MAX_LOG_LINES {
                 q.pop_front();
             }
-            q.push_back(line);
+            q.push_back(entry);
         }
     }
 
@@ -93,7 +223,8 @@ impl SingBoxRunner {
             self.child = None;
             self.active_settings = None;
             let msg = format!("sing-box exited with status: {status}");
-            Self::push_log(&self.logs, format!("[manager] {msg}"));
+            let prefix = if status.success() { "[manager]" } else { "[error]" };
+            Self::push_log(&self.logs, format!("{prefix} {msg}"));
             self.state = if status.success() {
                 EngineState::Stopped
             } else {
@@ -118,9 +249,11 @@ impl SingBoxRunner {
         if output.status.success() {
             Ok("Configuration is valid.".to_string())
         } else {
-            let err = String::from_utf8_lossy(&output.stderr);
-            let out = String::from_utf8_lossy(&output.stdout);
-            Err(format!("Config check failed: {} {}", err.trim(), out.trim()).trim().to_string())
+            let err = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+            let out = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+            Err(format!("Config check failed: {} {}", err.trim(), out.trim())
+                .trim()
+                .to_string())
         }
     }
 
@@ -167,13 +300,11 @@ impl SingBoxRunner {
         })?;
 
         if !check.status.success() {
-            let err = format!(
-                "sing-box config check failed: {} {}",
-                String::from_utf8_lossy(&check.stderr).trim(),
-                String::from_utf8_lossy(&check.stdout).trim()
-            )
-            .trim()
-            .to_string();
+            let err_s = strip_ansi(&String::from_utf8_lossy(&check.stderr));
+            let out_s = strip_ansi(&String::from_utf8_lossy(&check.stdout));
+            let err = format!("sing-box config check failed: {} {}", err_s.trim(), out_s.trim())
+                .trim()
+                .to_string();
             Self::push_log(&self.logs, format!("[error] {err}"));
             self.state = EngineState::Error(err.clone());
             return Err(err);
@@ -251,5 +382,39 @@ impl SingBoxRunner {
 impl Drop for SingBoxRunner {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_ansi_removes_sgr_and_256_color_codes() {
+        let raw = "+0330 2026-12-27 16:25:19 \x1b[31mERROR\x1b[0m [\x1b[38;5;95m2844881999\x1b[0m 5.0s] connection failed";
+        assert_eq!(
+            strip_ansi(raw),
+            "+0330 2026-12-27 16:25:19 ERROR [2844881999 5.0s] connection failed"
+        );
+    }
+
+    #[test]
+    fn parse_singbox_and_manager_log_entries() {
+        let e1 = parse_log_entry(
+            "+0330 2026-12-27 16:25:19 \x1b[31mERROR\x1b[0m [\x1b[38;5;95m2844881999\x1b[0m 5.0s] dial timeout",
+        );
+        assert_eq!(e1.level, LogLevel::Error);
+        assert_eq!(e1.timestamp, "2026-12-27 16:25:19");
+        assert_eq!(e1.message, "[2844881999 5.0s] dial timeout");
+
+        let e2 = parse_log_entry(
+            "+0330 2026-12-27 16:25:23 \x1b[36mINFO\x1b[0m [\x1b[38;5;225m838925521\x1b[0m 0ms] router: ok",
+        );
+        assert_eq!(e2.level, LogLevel::Info);
+        assert!(!e2.clean_line.contains('\x1b'));
+
+        let e3 = parse_log_entry("[warn] something degraded");
+        assert_eq!(e3.level, LogLevel::Warn);
+        assert_eq!(e3.message, "something degraded");
     }
 }

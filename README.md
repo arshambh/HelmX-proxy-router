@@ -32,7 +32,7 @@ A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** 
   - Shows a live progress bar with percentage and byte count, clearly reports any errors with a **Retry** button, and automatically installs/restarts after download (restarting TUN if `sing-box` was active).
   - Uses your configured local proxy first and falls back to a direct connection if needed.
 - **Pre-flight config validation:** Runs `sing-box.exe check -c config/singbox-runtime.json` before starting TUN, and includes a manual **Check Config** button.
-- **Live logs & dirty-state tracking:** Streams `sing-box` stdout/stderr into the **Logs** tab and shows an **Apply & Restart** button whenever rules or settings change while TUN is active.
+- **Structured logs & export:** Strips ANSI escape sequences from `sing-box` output (`NO_COLOR=1` + parser), color-codes entries by level (`ERROR` / `WARN` / `INFO` / `DEBUG`) with live counters, supports level toggles + text search, clipboard copy, and exporting filtered logs to `.log`/`.txt`. Also shows an **Apply & Restart** button whenever rules or settings change while TUN is active.
 - **System tray support (Windows):** Clicking the window close button (`X`) prompts you to choose **Minimize to Tray** or **Exit** (with a **Remember my choice** checkbox, changeable anytime under **Settings & Exclusions**). Left-click/double-click the tray icon to restore the window, or right-click → **Exit** to shut down `Helmx` and stop `sing-box` completely. *(On Linux/macOS, closing exits cleanly until native tray backends are added.)*
 - **Embedded UAC manifest & icon:** Release builds automatically prompt for Administrator privileges and carry an embedded application icon (and matching window/taskbar icon).
 

@@ -10,6 +10,11 @@ fi
 
 target="${1:-}"
 
+if [[ -f dist/helmx ]]; then
+  echo "Removing previous dist/helmx..."
+  rm -f dist/helmx
+fi
+
 echo "============================================="
 echo "Building Helmx for macOS (release)"
 echo "============================================="

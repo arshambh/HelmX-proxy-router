@@ -6,7 +6,7 @@ use crate::models::{
     find_sing_box_binary, load_settings, save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
-use crate::runner::{EngineState, SingBoxRunner};
+use crate::runner::{EngineState, LogEntry, LogLevel, SingBoxRunner};
 use crate::tray::TrayController;
 use crate::updater::{
     APP_VERSION, ProxyConfig, UpdateCheckResult, UpdateEvent, UpdateTarget, is_newer_version,
@@ -103,6 +103,11 @@ pub struct HelmxApp {
     running_processes: Vec<RunningProcess>,
     last_refresh: Instant,
     follow_logs: bool,
+    log_search: String,
+    log_show_error: bool,
+    log_show_warn: bool,
+    log_show_info: bool,
+    log_show_debug: bool,
     // Update state
     first_frame_at: Option<Instant>,
     startup_checks_done: bool,
@@ -166,6 +171,11 @@ impl HelmxApp {
             running_processes,
             last_refresh: Instant::now(),
             follow_logs: true,
+            log_search: String::new(),
+            log_show_error: true,
+            log_show_warn: true,
+            log_show_info: true,
+            log_show_debug: false,
             first_frame_at: None,
             startup_checks_done: false,
             sing_box_version: None,
@@ -1246,20 +1256,172 @@ impl HelmxApp {
     }
 
     fn render_logs_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        let entries = self.runner.logs_snapshot();
+        let mut count_err = 0usize;
+        let mut count_warn = 0usize;
+        let mut count_info = 0usize;
+        let mut count_debug = 0usize;
+        for e in &entries {
+            match e.level {
+                LogLevel::Error => count_err += 1,
+                LogLevel::Warn => count_warn += 1,
+                LogLevel::Info => count_info += 1,
+                LogLevel::Debug => count_debug += 1,
+            }
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.log_show_error,
+                egui::RichText::new(format!("ERROR ({count_err})"))
+                    .color(egui::Color32::from_rgb(240, 98, 98)),
+            );
+            ui.checkbox(
+                &mut self.log_show_warn,
+                egui::RichText::new(format!("WARN ({count_warn})"))
+                    .color(egui::Color32::from_rgb(245, 190, 75)),
+            );
+            ui.checkbox(
+                &mut self.log_show_info,
+                egui::RichText::new(format!("INFO ({count_info})"))
+                    .color(egui::Color32::from_rgb(56, 189, 248)),
+            );
+            ui.checkbox(
+                &mut self.log_show_debug,
+                egui::RichText::new(format!("DEBUG ({count_debug})")).color(egui::Color32::GRAY),
+            );
+            ui.separator();
             ui.checkbox(&mut self.follow_logs, "Auto-scroll");
-            if ui.button("Clear Logs").clicked() {
+        });
+
+        ui.add_space(4.0);
+        let query = self.log_search.trim().to_lowercase();
+        let filtered: Vec<&LogEntry> = entries
+            .iter()
+            .filter(|e| match e.level {
+                LogLevel::Error => self.log_show_error,
+                LogLevel::Warn => self.log_show_warn,
+                LogLevel::Info => self.log_show_info,
+                LogLevel::Debug => self.log_show_debug,
+            })
+            .filter(|e| {
+                query.is_empty()
+                    || e.clean_line.to_lowercase().contains(&query)
+                    || e.message.to_lowercase().contains(&query)
+            })
+            .collect();
+
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.log_search)
+                    .hint_text("Search domain, IP, process, error...")
+                    .desired_width(260.0),
+            );
+            if ui.button("Copy Visible").clicked() {
+                let text = filtered
+                    .iter()
+                    .map(|e| e.clean_line.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.ctx().copy_text(text);
+                self.status_message = Some((
+                    format!("Copied {} log line(s) to clipboard.", filtered.len()),
+                    false,
+                ));
+            }
+            if ui.button("Export Logs...").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("helmx-logs.log")
+                    .add_filter("Log / Text", &["log", "txt"])
+                    .save_file()
+            {
+                let text = filtered
+                    .iter()
+                    .map(|e| e.clean_line.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        self.status_message = Some((
+                            format!(
+                                "Exported {} log line(s) to {}",
+                                filtered.len(),
+                                path.display()
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        self.status_message =
+                            Some((format!("Failed to export logs: {err}"), true));
+                    }
+                }
+            }
+            if ui.button("Clear").clicked() {
                 self.runner.clear_logs();
             }
+            ui.label(
+                egui::RichText::new(format!("{}/{}", filtered.len(), entries.len()))
+                    .color(egui::Color32::GRAY)
+                    .small(),
+            );
         });
+
         ui.separator();
 
-        let lines = self.runner.logs_snapshot();
+        if filtered.is_empty() {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new("No log entries match the current filters.")
+                    .color(egui::Color32::GRAY),
+            );
+            return;
+        }
+
         egui::ScrollArea::vertical()
             .stick_to_bottom(self.follow_logs)
             .show(ui, |ui| {
-                for line in &lines {
-                    ui.monospace(line);
+                for entry in &filtered {
+                    let (level_color, bg_msg_color) = match entry.level {
+                        LogLevel::Error => (
+                            egui::Color32::from_rgb(240, 98, 98),
+                            egui::Color32::from_rgb(252, 196, 196),
+                        ),
+                        LogLevel::Warn => (
+                            egui::Color32::from_rgb(245, 190, 75),
+                            egui::Color32::from_rgb(252, 232, 182),
+                        ),
+                        LogLevel::Info => (
+                            egui::Color32::from_rgb(56, 189, 248),
+                            egui::Color32::from_rgb(218, 226, 234),
+                        ),
+                        LogLevel::Debug => (egui::Color32::GRAY, egui::Color32::GRAY),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !entry.timestamp.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&entry.timestamp)
+                                    .monospace()
+                                    .color(egui::Color32::from_rgb(130, 140, 152))
+                                    .small(),
+                            );
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{:<5}", entry.level.as_str()))
+                                .monospace()
+                                .strong()
+                                .color(level_color)
+                                .small(),
+                        );
+                        ui.label(
+                            egui::RichText::new(&entry.message)
+                                .monospace()
+                                .color(bg_msg_color)
+                                .small(),
+                        );
+                    });
                 }
             });
     }
