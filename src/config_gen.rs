@@ -1,8 +1,281 @@
 use crate::models::{
-    AppSettings, DnsMode, MatchBy, ProxyProtocol, RoutingMode, sing_box_binary_name,
+    AppSettings, DnsMode, MatchBy, ProxyProtocol, RoutingMode, RuleAction, RuleProtocol,
+    TrafficRule, sing_box_binary_name,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
+
+/// Converts an IPv4 range (`start..=end`) into the minimal covering list of CIDR strings.
+fn ipv4_range_to_cidrs(start: Ipv4Addr, end: Ipv4Addr) -> Vec<String> {
+    let mut cur = u32::from(start);
+    let end_u = u32::from(end);
+    let mut out = Vec::new();
+
+    while cur <= end_u {
+        let mut max_bits = cur.trailing_zeros().min(32);
+        while max_bits > 0 {
+            let block_size = 1u64 << max_bits;
+            if (cur as u64) + block_size - 1 <= end_u as u64 {
+                break;
+            }
+            max_bits -= 1;
+        }
+        let prefix = 32 - max_bits;
+        out.push(format!("{}/{prefix}", Ipv4Addr::from(cur)));
+        let step = 1u64 << max_bits;
+        if (cur as u64) + step > u32::MAX as u64 {
+            break;
+        }
+        cur = ((cur as u64) + step) as u32;
+    }
+
+    out
+}
+
+fn parse_ipv4_range(token: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
+    let (a, b) = token.split_once('-')?;
+    let start: Ipv4Addr = a.trim().parse().ok()?;
+    let end: Ipv4Addr = b.trim().parse().ok()?;
+    Some((start, end))
+}
+
+/// Converts trailing IPv4 octet wildcards such as `10.*.*.*` -> `10.0.0.0/8`
+/// or `192.168.1.*` -> `192.168.1.0/24`.
+/// Returns `Ok(Some(cidr))` when matched, `Err` for non-trailing wildcards like `10.*.1.*`,
+/// and `Ok(None)` when the token is not an IPv4 wildcard pattern.
+fn parse_ipv4_wildcard(token: &str) -> Result<Option<String>, String> {
+    if !token.contains('*') {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 4 {
+        return Ok(None);
+    }
+    // Check if every part is either a valid u8 octet or `*`.
+    let mut octets = [0u8; 4];
+    let mut saw_wildcard = false;
+    let mut prefix: u8 = 0;
+    for (i, part) in parts.iter().enumerate() {
+        let p = part.trim();
+        if p == "*" {
+            saw_wildcard = true;
+            octets[i] = 0;
+        } else if let Ok(val) = p.parse::<u8>() {
+            if saw_wildcard {
+                return Err(format!(
+                    "Wildcard IP '{token}' must only use '*' in trailing octets (e.g. 10.*.*.*)."
+                ));
+            }
+            octets[i] = val;
+            prefix += 8;
+        } else {
+            // Not an IPv4 wildcard (could be a domain wildcard like `*.a.b.com`).
+            return Ok(None);
+        }
+    }
+    if saw_wildcard && prefix > 0 {
+        Ok(Some(format!("{}/{prefix}", Ipv4Addr::from(octets))))
+    } else {
+        Ok(None)
+    }
+}
+
+fn split_list_tokens(input: &str) -> Vec<String> {
+    input
+        .split([';', ',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("any") && *s != "*")
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Validates and compiles a single Proxifier-style `TrafficRule` into a sing-box route rule.
+pub fn validate_traffic_rule(rule: &TrafficRule) -> Result<(), String> {
+    let label = if rule.name.trim().is_empty() {
+        "Unnamed rule"
+    } else {
+        rule.name.trim()
+    };
+
+    for token in split_list_tokens(&rule.target_hosts) {
+        if let Some((ip_part, prefix_part)) = token.split_once('/') {
+            let ip: IpAddr = ip_part.trim().parse().map_err(|_| {
+                format!("Rule '{label}': invalid IP/CIDR host '{token}'.")
+            })?;
+            let prefix: u8 = prefix_part.trim().parse().map_err(|_| {
+                format!("Rule '{label}': invalid CIDR prefix in '{token}'.")
+            })?;
+            let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+            if prefix > max_prefix {
+                return Err(format!(
+                    "Rule '{label}': CIDR prefix /{prefix} exceeds maximum /{max_prefix} in '{token}'."
+                ));
+            }
+        } else if let Some((start, end)) = parse_ipv4_range(&token)
+            && u32::from(start) > u32::from(end)
+        {
+            return Err(format!(
+                "Rule '{label}': IP range '{token}' must have start <= end."
+            ));
+        } else if let Err(msg) = parse_ipv4_wildcard(&token) {
+            return Err(format!("Rule '{label}': {msg}"));
+        }
+    }
+
+    for token in split_list_tokens(&rule.target_ports) {
+        let normalized = token.replace(':', "-");
+        if let Some((start_s, end_s)) = normalized.split_once('-') {
+            let start: u16 = start_s.trim().parse().map_err(|_| {
+                format!("Rule '{label}': invalid port range '{token}'.")
+            })?;
+            let end: u16 = end_s.trim().parse().map_err(|_| {
+                format!("Rule '{label}': invalid port range '{token}'.")
+            })?;
+            if start == 0 || end == 0 || start > end {
+                return Err(format!(
+                    "Rule '{label}': port range '{token}' must be between 1 and 65535 with start <= end."
+                ));
+            }
+        } else {
+            let port: u16 = normalized.trim().parse().map_err(|_| {
+                format!("Rule '{label}': invalid port '{token}'.")
+            })?;
+            if port == 0 {
+                return Err(format!("Rule '{label}': port must be between 1 and 65535."));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn compile_traffic_rule(rule: &TrafficRule) -> Result<Value, String> {
+    validate_traffic_rule(rule)?;
+
+    let mut obj = Map::new();
+
+    // Applications (process_name / process_path)
+    let mut proc_names = Vec::new();
+    let mut proc_paths = Vec::new();
+    for app in split_list_tokens(&rule.applications) {
+        if app.contains('\\') || app.contains('/') {
+            proc_paths.push(app);
+        } else {
+            proc_names.push(app);
+        }
+    }
+    if !proc_names.is_empty() {
+        obj.insert("process_name".into(), json!(proc_names));
+    }
+    if !proc_paths.is_empty() {
+        obj.insert("process_path".into(), json!(proc_paths));
+    }
+
+    // Target hosts (IP/CIDR, exact domain, *.suffix, *keyword*)
+    let mut ip_cidrs = Vec::new();
+    let mut domains = Vec::new();
+    let mut domain_suffixes = Vec::new();
+    let mut domain_keywords = Vec::new();
+    for raw_host in split_list_tokens(&rule.target_hosts) {
+        let host = raw_host.trim();
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let cidr = if ip.is_ipv4() {
+                format!("{ip}/32")
+            } else {
+                format!("{ip}/128")
+            };
+            ip_cidrs.push(cidr);
+        } else if let Some((start, end)) = parse_ipv4_range(host) {
+            ip_cidrs.extend(ipv4_range_to_cidrs(start, end));
+        } else if let Some(cidr) = parse_ipv4_wildcard(host)? {
+            ip_cidrs.push(cidr);
+        } else if host.contains('/') {
+            ip_cidrs.push(host.to_string());
+        } else if host.starts_with('*') && host.ends_with('*') && host.len() > 2 {
+            let kw = host.trim_matches('*').trim().to_lowercase();
+            if !kw.is_empty() {
+                domain_keywords.push(kw);
+            }
+        } else if let Some(rest) = host.strip_prefix("*.") {
+            let suffix = rest.trim().to_lowercase();
+            if !suffix.is_empty() {
+                domain_suffixes.push(suffix);
+            }
+        } else if let Some(rest) = host.strip_prefix('.') {
+            let suffix = rest.trim().to_lowercase();
+            if !suffix.is_empty() {
+                domain_suffixes.push(suffix);
+            }
+        } else if let Some(rest) = host.strip_prefix('*') {
+            let suffix = rest.trim().to_lowercase();
+            if !suffix.is_empty() {
+                domain_suffixes.push(suffix);
+            }
+        } else {
+            domains.push(host.to_lowercase());
+        }
+    }
+    if !ip_cidrs.is_empty() {
+        obj.insert("ip_cidr".into(), json!(ip_cidrs));
+    }
+    if !domains.is_empty() {
+        obj.insert("domain".into(), json!(domains));
+    }
+    if !domain_suffixes.is_empty() {
+        obj.insert("domain_suffix".into(), json!(domain_suffixes));
+    }
+    if !domain_keywords.is_empty() {
+        obj.insert("domain_keyword".into(), json!(domain_keywords));
+    }
+
+    // Target ports (single ports + ranges converted to sing-box "start:end" format)
+    let mut ports: Vec<u16> = Vec::new();
+    let mut port_ranges: Vec<String> = Vec::new();
+    for token in split_list_tokens(&rule.target_ports) {
+        let normalized = token.replace(':', "-");
+        if let Some((start_s, end_s)) = normalized.split_once('-') {
+            let start: u16 = start_s.trim().parse().unwrap();
+            let end: u16 = end_s.trim().parse().unwrap();
+            port_ranges.push(format!("{start}:{end}"));
+        } else {
+            let port: u16 = normalized.trim().parse().unwrap();
+            ports.push(port);
+        }
+    }
+    if !ports.is_empty() {
+        obj.insert("port".into(), json!(ports));
+    }
+    if !port_ranges.is_empty() {
+        obj.insert("port_range".into(), json!(port_ranges));
+    }
+
+    // Protocol
+    match rule.protocol {
+        RuleProtocol::Any => {}
+        RuleProtocol::Tcp => {
+            obj.insert("network".into(), json!("tcp"));
+        }
+        RuleProtocol::Udp => {
+            obj.insert("network".into(), json!("udp"));
+        }
+    }
+
+    // Action
+    match rule.action {
+        RuleAction::Proxy => {
+            obj.insert("outbound".into(), json!("proxy-out"));
+        }
+        RuleAction::Direct => {
+            obj.insert("outbound".into(), json!("direct-out"));
+        }
+        RuleAction::Block => {
+            obj.insert("action".into(), json!("reject"));
+        }
+    }
+
+    Ok(Value::Object(obj))
+}
 
 /// Generates a sing-box v1.12–1.14+ compatible JSON configuration string.
 pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String> {
@@ -61,7 +334,7 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }),
     };
 
-    let (dns_servers, dns_final) = match settings.dns_mode {
+    let (dns_servers, dns_final, has_proxy_dns) = match settings.dns_mode {
         DnsMode::Direct => (
             vec![json!({
                 "tag": "direct-dns",
@@ -70,6 +343,7 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
                 "server_port": 53
             })],
             "direct-dns",
+            false,
         ),
         DnsMode::Proxy => (
             vec![
@@ -88,9 +362,11 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
                 }),
             ],
             "proxy-dns",
+            true,
         ),
     };
 
+    let mut dns_rules: Vec<Value> = Vec::new();
     let mut route_rules: Vec<Value> = vec![
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
@@ -109,6 +385,33 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
             "process_name": excluded.into_iter().collect::<Vec<_>>(),
             "outbound": "direct-out"
         }));
+    }
+
+    // Proxifier-style Host/Port/App/Protocol rules (evaluated top-to-bottom, higher priority than process list).
+    for rule in settings.traffic_rules.iter().filter(|r| r.enabled) {
+        let compiled = compile_traffic_rule(rule)?;
+
+        // Mirror domain matchers into dns.rules so Direct domains don't leak/fail through proxy-dns
+        // and Proxy domains resolve through proxy-dns when available.
+        let target_dns = match rule.action {
+            RuleAction::Direct => Some("direct-dns"),
+            RuleAction::Proxy if has_proxy_dns => Some("proxy-dns"),
+            _ => None,
+        };
+        if let (Some(server_tag), Some(map)) = (target_dns, compiled.as_object()) {
+            let mut dns_obj = Map::new();
+            for key in ["domain", "domain_suffix", "domain_keyword"] {
+                if let Some(val) = map.get(key) {
+                    dns_obj.insert(key.into(), val.clone());
+                }
+            }
+            if !dns_obj.is_empty() {
+                dns_obj.insert("server".into(), json!(server_tag));
+                dns_rules.push(Value::Object(dns_obj));
+            }
+        }
+
+        route_rules.push(compiled);
     }
 
     let names_vec: Vec<String> = proxy_names.into_iter().collect();
@@ -172,16 +475,20 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }
     };
 
+    let mut dns_block = Map::new();
+    dns_block.insert("servers".into(), json!(dns_servers));
+    if !dns_rules.is_empty() {
+        dns_block.insert("rules".into(), json!(dns_rules));
+    }
+    dns_block.insert("final".into(), json!(dns_final));
+    dns_block.insert("strategy".into(), json!("prefer_ipv4"));
+
     let config = json!({
         "log": {
             "level": "info",
             "timestamp": true
         },
-        "dns": {
-            "servers": dns_servers,
-            "final": dns_final,
-            "strategy": "prefer_ipv4"
-        },
+        "dns": Value::Object(dns_block),
         "inbounds": [
             {
                 "type": "tun",
@@ -274,5 +581,157 @@ mod tests {
         let settings = AppSettings::default();
         let err = generate_singbox_config(&settings).unwrap_err();
         assert!(err.contains("IP/host") && err.contains("port"));
+    }
+
+    #[test]
+    fn traffic_rules_compile_hosts_ports_cidr_and_protocol() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "GitHub & Cloud".into(),
+            applications: "curl.exe; C:\\Apps\\tool.exe".into(),
+            target_hosts: "*.github.com; api.example.com; *google*; 10.20.0.0/16; 1.1.1.1".into(),
+            target_ports: "80; 443; 8000-8080".into(),
+            protocol: RuleProtocol::Tcp,
+            action: RuleAction::Proxy,
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Block QUIC".into(),
+            applications: String::new(),
+            target_hosts: String::new(),
+            target_ports: "443".into(),
+            protocol: RuleProtocol::Udp,
+            action: RuleAction::Block,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        let rules = val["route"]["rules"].as_array().unwrap();
+        let github = rules
+            .iter()
+            .find(|r| r.get("domain_suffix").is_some())
+            .expect("traffic rule should be emitted");
+        assert_eq!(github["domain_suffix"], json!(["github.com"]));
+        assert_eq!(github["domain"], json!(["api.example.com"]));
+        assert_eq!(github["domain_keyword"], json!(["google"]));
+        assert_eq!(github["ip_cidr"], json!(["10.20.0.0/16", "1.1.1.1/32"]));
+        assert_eq!(github["port"], json!([80, 443]));
+        assert_eq!(github["port_range"], json!(["8000:8080"]));
+        assert_eq!(github["network"], "tcp");
+        assert_eq!(github["outbound"], "proxy-out");
+
+        let quic = rules
+            .iter()
+            .find(|r| r.get("action") == Some(&json!("reject")))
+            .expect("block rule should be emitted");
+        assert_eq!(quic["network"], "udp");
+        assert_eq!(quic["port"], json!([443]));
+    }
+
+    #[test]
+    fn invalid_traffic_rule_port_or_cidr_fails_validation() {
+        let bad_port = TrafficRule {
+            name: "BadPort".into(),
+            target_ports: "9000-8000".into(),
+            ..Default::default()
+        };
+        assert!(validate_traffic_rule(&bad_port).is_err());
+
+        let bad_cidr = TrafficRule {
+            name: "BadCidr".into(),
+            target_hosts: "10.0.0.1/99".into(),
+            ..Default::default()
+        };
+        assert!(validate_traffic_rule(&bad_cidr).is_err());
+    }
+
+    #[test]
+    fn direct_domain_rule_mirrors_into_dns_rules() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.dns_mode = DnsMode::Proxy;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Internal BKI".into(),
+            applications: String::new(),
+            target_hosts: "*bki*; *.bki.ir".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        let dns_rules = val["dns"]["rules"].as_array().expect("dns.rules should exist");
+        assert_eq!(dns_rules[0]["server"], "direct-dns");
+        assert_eq!(dns_rules[0]["domain_keyword"], json!(["bki"]));
+        assert_eq!(dns_rules[0]["domain_suffix"], json!(["bki.ir"]));
+    }
+
+    #[test]
+    fn ipv4_range_converts_to_minimal_cidrs() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Private 10".into(),
+            applications: String::new(),
+            target_hosts: "10.0.0.0-10.255.255.255; 192.168.1.10-192.168.1.13".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        let rules = val["route"]["rules"].as_array().unwrap();
+        let r = rules
+            .iter()
+            .find(|r| r.get("ip_cidr").is_some())
+            .expect("ip_cidr rule should exist");
+        assert_eq!(
+            r["ip_cidr"],
+            json!(["10.0.0.0/8", "192.168.1.10/31", "192.168.1.12/31"])
+        );
+    }
+
+    #[test]
+    fn ipv4_wildcard_converts_to_cidr() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Wildcard IPs".into(),
+            applications: String::new(),
+            target_hosts: "10.*.*.*; 192.168.*.*; 172.16.5.*".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        let rules = val["route"]["rules"].as_array().unwrap();
+        let r = rules
+            .iter()
+            .find(|r| r.get("ip_cidr").is_some())
+            .expect("ip_cidr rule should exist");
+        assert_eq!(
+            r["ip_cidr"],
+            json!(["10.0.0.0/8", "192.168.0.0/16", "172.16.5.0/24"])
+        );
+
+        let bad = TrafficRule {
+            name: "BadWild".into(),
+            target_hosts: "10.*.1.*".into(),
+            ..Default::default()
+        };
+        assert!(validate_traffic_rule(&bad).is_err());
     }
 }

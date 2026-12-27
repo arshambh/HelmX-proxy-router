@@ -12,6 +12,10 @@ A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** 
 
 ## Features
 
+- **Proxifier-style Host & Port rules (`Host & Port` tab):**
+  - Match any combination of **Applications**, **Target Hosts** (exact domain, `*.domain.com` suffix, `*keyword*`, IPv4/IPv6, CIDR like `10.0.0.0/8`), **Target Ports** (`80; 443; 8000-9000`), and **Protocol** (`Any` / `TCP` / `UDP`).
+  - Actions: **Proxy**, **Direct**, or **Block** (`reject`).
+  - Evaluated top-to-bottom (first matching rule wins) with **↑ / ↓** priority controls, taking precedence over the simple Process Rules list.
 - **Per-process routing (`Whitelist` & `Blacklist`):**
   - **Whitelist mode (default):** Only enabled processes in your list are routed through the upstream proxy; everything else connects directly.
   - **Blacklist mode:** All system traffic is routed through the upstream proxy *except* enabled processes in your list, which bypass directly.

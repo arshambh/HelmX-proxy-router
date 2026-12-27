@@ -1,8 +1,9 @@
+use crate::config_gen::validate_traffic_rule;
 use crate::job_object::is_elevated;
 use crate::models::{
     AppSettings, CloseBehavior, DnsMode, MatchBy, ProcessRule, ProxyProtocol, RoutingMode,
-    app_base_dir, default_excluded_processes, find_sing_box_binary, load_settings, save_settings,
-    sing_box_binary_name,
+    RuleAction, RuleProtocol, TrafficRule, app_base_dir, default_excluded_processes,
+    find_sing_box_binary, load_settings, save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, SingBoxRunner};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Rules,
+    TrafficRules,
     Processes,
     Settings,
     Logs,
@@ -113,6 +115,10 @@ pub struct HelmxApp {
     dismissed_helmx_banner: bool,
     dismissed_sing_box_banner: bool,
     restart_tun_after_sb_update: bool,
+    // Proxifier-style Host/Port rule editor dialog
+    editing_rule_idx: Option<Option<usize>>,
+    draft_rule: TrafficRule,
+    draft_rule_error: Option<String>,
 }
 
 #[cfg(windows)]
@@ -171,6 +177,9 @@ impl HelmxApp {
             dismissed_helmx_banner: false,
             dismissed_sing_box_banner: false,
             restart_tun_after_sb_update: false,
+            editing_rule_idx: None,
+            draft_rule: TrafficRule::default(),
+            draft_rule_error: None,
         }
     }
 
@@ -697,7 +706,12 @@ impl HelmxApp {
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.active_tab, Tab::Rules, "Rules");
+                ui.selectable_value(&mut self.active_tab, Tab::Rules, "Process Rules");
+                ui.selectable_value(
+                    &mut self.active_tab,
+                    Tab::TrafficRules,
+                    format!("Host & Port ({})", self.settings.traffic_rules.len()),
+                );
                 ui.selectable_value(&mut self.active_tab, Tab::Processes, "Running Processes");
                 ui.selectable_value(&mut self.active_tab, Tab::Settings, "Settings & Exclusions");
                 ui.selectable_value(&mut self.active_tab, Tab::Logs, "Logs");
@@ -745,9 +759,9 @@ impl HelmxApp {
 
         ui.horizontal(|ui| {
             let rule_hint = if cfg!(windows) {
-                "Add process name (e.g. chrome.exe) or full path..."
+                "Add process name (e.g. chrome.exe) or comma/semicolon list..."
             } else {
-                "Add process name (e.g. firefox) or full path..."
+                "Add process name (e.g. firefox) or comma/semicolon list..."
             };
             ui.add(
                 egui::TextEdit::singleline(&mut self.manual_rule_text)
@@ -755,17 +769,25 @@ impl HelmxApp {
                     .desired_width(360.0),
             );
             if ui.button("Add").clicked() {
-                let raw = self.manual_rule_text.trim().to_string();
-                if !raw.is_empty() {
-                    if raw.contains('\\') || raw.contains('/') {
-                        let name = PathBuf::from(&raw)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&raw)
-                            .to_string();
-                        self.add_rule(name, Some(raw), MatchBy::FullPath);
-                    } else {
-                        self.add_rule(raw, None, MatchBy::Name);
+                let tokens: Vec<String> = self
+                    .manual_rule_text
+                    .split([';', ',', '\n', '\r'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                if !tokens.is_empty() {
+                    for raw in tokens {
+                        if raw.contains('\\') || raw.contains('/') {
+                            let name = PathBuf::from(&raw)
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(&raw)
+                                .to_string();
+                            self.add_rule(name, Some(raw), MatchBy::FullPath);
+                        } else {
+                            self.add_rule(raw, None, MatchBy::Name);
+                        }
                     }
                     self.manual_rule_text.clear();
                 }
@@ -1244,6 +1266,299 @@ impl HelmxApp {
 }
 
 impl HelmxApp {
+    fn open_new_traffic_rule(&mut self) {
+        self.draft_rule = TrafficRule::default();
+        self.draft_rule_error = None;
+        self.editing_rule_idx = Some(None);
+    }
+
+    fn open_edit_traffic_rule(&mut self, idx: usize) {
+        if let Some(rule) = self.settings.traffic_rules.get(idx).cloned() {
+            self.draft_rule = rule;
+            self.draft_rule_error = None;
+            self.editing_rule_idx = Some(Some(idx));
+        }
+    }
+
+    fn render_traffic_rules_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Proxifier-style Host & Port rules evaluated top-to-bottom (first match wins). Takes priority over Process Rules.",
+            )
+            .color(egui::Color32::LIGHT_GRAY),
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("+ New Rule").clicked() {
+                self.open_new_traffic_rule();
+            }
+            if ui.button("Check Config").clicked()
+                && self.validate_proxy_input().is_ok()
+            {
+                self.persist();
+                match self.runner.check_config(&self.base_dir, &self.settings) {
+                    Ok(msg) => self.status_message = Some((msg, false)),
+                    Err(e) => self.status_message = Some((e, true)),
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.separator();
+
+        if self.settings.traffic_rules.is_empty() {
+            ui.add_space(16.0);
+            ui.label(
+                "No Host & Port rules yet. Click '+ New Rule' to route specific domains, IPs/CIDRs, ports, or protocols (Proxy / Direct / Block).",
+            );
+            return;
+        }
+
+        let len = self.settings.traffic_rules.len();
+        let mut changed = false;
+        let mut remove_idx: Option<usize> = None;
+        let mut edit_idx: Option<usize> = None;
+        let mut move_swap: Option<(usize, usize)> = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("traffic_rules_grid")
+                .num_columns(8)
+                .striped(true)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("On");
+                    ui.strong("Name");
+                    ui.strong("Applications");
+                    ui.strong("Target Hosts");
+                    ui.strong("Ports");
+                    ui.strong("Proto");
+                    ui.strong("Action");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    for (idx, rule) in self.settings.traffic_rules.iter_mut().enumerate() {
+                        if ui.checkbox(&mut rule.enabled, "").changed() {
+                            changed = true;
+                        }
+                        let name_display = if rule.name.trim().is_empty() {
+                            "—"
+                        } else {
+                            rule.name.trim()
+                        };
+                        show_path_cell(ui, Some(name_display), 18);
+
+                        let apps_display = if rule.applications.trim().is_empty() {
+                            "Any"
+                        } else {
+                            rule.applications.trim()
+                        };
+                        show_path_cell(ui, Some(apps_display), 20);
+
+                        let hosts_display = if rule.target_hosts.trim().is_empty() {
+                            "Any"
+                        } else {
+                            rule.target_hosts.trim()
+                        };
+                        show_path_cell(ui, Some(hosts_display), 24);
+
+                        let ports_display = if rule.target_ports.trim().is_empty() {
+                            "Any"
+                        } else {
+                            rule.target_ports.trim()
+                        };
+                        show_path_cell(ui, Some(ports_display), 14);
+
+                        let proto = match rule.protocol {
+                            RuleProtocol::Any => "Any",
+                            RuleProtocol::Tcp => "TCP",
+                            RuleProtocol::Udp => "UDP",
+                        };
+                        ui.label(proto);
+
+                        let (action_text, action_color) = match rule.action {
+                            RuleAction::Proxy => ("Proxy", egui::Color32::from_rgb(56, 189, 248)),
+                            RuleAction::Direct => ("Direct", egui::Color32::from_rgb(76, 209, 128)),
+                            RuleAction::Block => ("Block", egui::Color32::from_rgb(240, 98, 98)),
+                        };
+                        ui.colored_label(action_color, action_text);
+
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(idx > 0, egui::Button::new("↑").small()).clicked() {
+                                move_swap = Some((idx, idx - 1));
+                            }
+                            if ui
+                                .add_enabled(idx + 1 < len, egui::Button::new("↓").small())
+                                .clicked()
+                            {
+                                move_swap = Some((idx, idx + 1));
+                            }
+                            if ui.small_button("Edit").clicked() {
+                                edit_idx = Some(idx);
+                            }
+                            if ui.small_button("Del").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some((a, b)) = move_swap {
+            self.settings.traffic_rules.swap(a, b);
+            changed = true;
+        }
+        if let Some(idx) = remove_idx {
+            self.settings.traffic_rules.remove(idx);
+            changed = true;
+        }
+        if let Some(idx) = edit_idx {
+            self.open_edit_traffic_rule(idx);
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn render_traffic_rule_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_idx) = self.editing_rule_idx else {
+            return;
+        };
+        let title = if target_idx.is_some() {
+            "Edit Traffic Rule"
+        } else {
+            "New Traffic Rule"
+        };
+
+        let mut close_dialog = false;
+        let mut save_rule = false;
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("traffic_rule_form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Enabled:");
+                        ui.checkbox(&mut self.draft_rule.enabled, "");
+                        ui.end_row();
+
+                        ui.label("Rule Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_rule.name)
+                                .hint_text("Display label only (e.g. Internal Bank)")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Applications:");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.draft_rule.applications)
+                                .hint_text("Any (separate by Enter, ',' or ';')\ne.g. chrome.exe; curl.exe")
+                                .desired_rows(3)
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Target Hosts:");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.draft_rule.target_hosts)
+                                .hint_text("Any (separate by Enter, ',' or ';')\ne.g. *.bki.ir; *bki*; 10.0.0.0/8")
+                                .desired_rows(3)
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Target Ports:");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.draft_rule.target_ports)
+                                .hint_text("Any (separate by Enter, ',' or ';')\ne.g. 80; 443; 8000-9000")
+                                .desired_rows(2)
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Protocol:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.draft_rule.protocol, RuleProtocol::Any, "Any");
+                            ui.radio_value(&mut self.draft_rule.protocol, RuleProtocol::Tcp, "TCP");
+                            ui.radio_value(&mut self.draft_rule.protocol, RuleProtocol::Udp, "UDP");
+                        });
+                        ui.end_row();
+
+                        ui.label("Action:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.draft_rule.action, RuleAction::Proxy, "Proxy");
+                            ui.radio_value(&mut self.draft_rule.action, RuleAction::Direct, "Direct");
+                            ui.radio_value(&mut self.draft_rule.action, RuleAction::Block, "Block");
+                        });
+                        ui.end_row();
+                    });
+
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Separate items with Enter, ';' or ','. Rule Name is label only. Hosts: *.domain.com, *keyword*, 10.*.*.*, 10.0.0.0-10.255.255.255, or 10.0.0.0/8.",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                );
+
+                if let Some(err) = &self.draft_rule_error {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(err)
+                                .color(egui::Color32::from_rgb(240, 98, 98))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save Rule").clicked() {
+                        save_rule = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+
+        if save_rule {
+            match validate_traffic_rule(&self.draft_rule) {
+                Ok(()) => {
+                    let rule = self.draft_rule.clone();
+                    match target_idx {
+                        Some(idx) if idx < self.settings.traffic_rules.len() => {
+                            self.settings.traffic_rules[idx] = rule;
+                        }
+                        _ => {
+                            self.settings.traffic_rules.push(rule);
+                        }
+                    }
+                    self.persist();
+                    self.status_message = Some(("Traffic rule saved.".to_string(), false));
+                    close_dialog = true;
+                }
+                Err(err) => {
+                    self.draft_rule_error = Some(err);
+                }
+            }
+        }
+        if close_dialog {
+            self.editing_rule_idx = None;
+            self.draft_rule_error = None;
+        }
+    }
+
     fn render_close_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_close_dialog {
             return;
@@ -1357,11 +1672,13 @@ impl eframe::App for HelmxApp {
 
         egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
             Tab::Rules => self.render_rules_tab(ui),
+            Tab::TrafficRules => self.render_traffic_rules_tab(ui),
             Tab::Processes => self.render_processes_tab(ui),
             Tab::Settings => self.render_settings_tab(ui),
             Tab::Logs => self.render_logs_tab(ui),
         });
 
+        self.render_traffic_rule_dialog(ui.ctx());
         self.render_close_dialog(ui.ctx());
     }
 }

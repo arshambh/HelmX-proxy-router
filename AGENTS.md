@@ -58,8 +58,9 @@ Helmx/
   2. `hijack-dns`
   3. `ip_is_private` → `direct-out`
   4. Loop-prevention exclusions (`process_name`) → `direct-out`
-  5. Mode-specific rules (`process_name` / `process_path`, and future IP/CIDR, port, protocol, domain rules)
-  6. `route.final` (`direct-out` for `Whitelist`, `proxy-out` for `Blacklist`)
+  5. Proxifier-style `traffic_rules` (Applications, Target Hosts, Target Ports, Protocol → `Proxy`/`Direct`/`Block`), evaluated top-to-bottom
+  6. Mode-specific simple process rules (`process_name` / `process_path`)
+  7. `route.final` (`direct-out` for `Whitelist`, `proxy-out` for `Blacklist`)
 
 ## 5. Crate API Notes (Current Versions)
 - **`eframe` / `egui 0.38.1`:** Implement `eframe::App::ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame)` (not legacy `update`), and use `egui::Panel::top(...)` / `egui::Panel::bottom(...)` (not removed `TopBottomPanel`).

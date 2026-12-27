@@ -67,6 +67,63 @@ impl Default for CloseBehavior {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleAction {
+    Proxy,
+    Direct,
+    Block,
+}
+
+impl Default for RuleAction {
+    fn default() -> Self {
+        Self::Proxy
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleProtocol {
+    Any,
+    Tcp,
+    Udp,
+}
+
+impl Default for RuleProtocol {
+    fn default() -> Self {
+        Self::Any
+    }
+}
+
+/// Proxifier-style rule matching applications, target hosts, ports, and protocol.
+/// Empty matcher strings match "Any". Evaluated top-to-bottom (first match wins).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrafficRule {
+    pub enabled: bool,
+    pub name: String,
+    /// Semicolon/comma-separated executable names or full paths; empty = Any.
+    pub applications: String,
+    /// Semicolon/comma-separated domains, *.suffix, *keyword*, IPs, or CIDRs; empty = Any.
+    pub target_hosts: String,
+    /// Semicolon/comma-separated single ports or ranges (e.g. "80; 443; 8000-9000"); empty = Any.
+    pub target_ports: String,
+    pub protocol: RuleProtocol,
+    pub action: RuleAction,
+}
+
+impl Default for TrafficRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            name: String::new(),
+            applications: String::new(),
+            target_hosts: String::new(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Proxy,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessRule {
     pub enabled: bool,
@@ -105,6 +162,7 @@ pub struct AppSettings {
     pub close_behavior: CloseBehavior,
     pub auto_check_updates: bool,
     pub excluded_core_processes: Vec<String>,
+    pub traffic_rules: Vec<TrafficRule>,
     pub rules: Vec<ProcessRule>,
 }
 
@@ -122,6 +180,7 @@ impl Default for AppSettings {
             close_behavior: CloseBehavior::Ask,
             auto_check_updates: true,
             excluded_core_processes: default_excluded_processes(),
+            traffic_rules: Vec::new(),
             rules: Vec::new(),
         }
     }
