@@ -1,4 +1,6 @@
-use crate::models::{AppSettings, DnsMode, MatchBy, ProxyProtocol, RoutingMode};
+use crate::models::{
+    AppSettings, DnsMode, MatchBy, ProxyProtocol, RoutingMode, sing_box_binary_name,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -44,7 +46,7 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }
     }
     // Always guard against sing-box looping back into itself.
-    excluded.insert("sing-box.exe".to_string());
+    excluded.insert(sing_box_binary_name().to_string());
 
     let proxy_outbound = match settings.proxy_protocol {
         ProxyProtocol::Socks5 => json!({
@@ -243,7 +245,7 @@ mod tests {
         assert_eq!(val["outbounds"][1]["server_port"], 10810);
         assert!(text.contains("chrome.exe"));
         assert!(!text.contains("disabled.exe"));
-        assert!(text.contains("arman-vpn-core.exe"));
+        assert!(text.contains(sing_box_binary_name()));
     }
 
     #[test]

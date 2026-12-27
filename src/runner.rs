@@ -1,17 +1,30 @@
 use crate::config_gen::generate_singbox_config;
-use crate::job_object::ChildJobObject;
-use crate::models::{AppSettings, find_sing_box_binary, runtime_config_path};
+use crate::job_object::{ChildJobObject, graceful_stop_child};
+use crate::models::{
+    AppSettings, find_sing_box_binary, runtime_config_path, sing_box_binary_name,
+};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_LOG_LINES: usize = 600;
+
+fn configure_background_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
@@ -90,16 +103,17 @@ impl SingBoxRunner {
     }
 
     pub fn check_config(&self, base_dir: &Path, settings: &AppSettings) -> Result<String, String> {
+        let bin = sing_box_binary_name();
         let core_path = find_sing_box_binary(base_dir).ok_or_else(|| {
-            "sing-box.exe not found. Place it in core\\sing-box.exe next to the app.".to_string()
+            format!("{bin} not found. Place it inside core/{bin} next to the app or on PATH.")
         })?;
         let cfg_path = Self::write_runtime_config(base_dir, settings)?;
-        let output = Command::new(&core_path)
-            .args(["check", "-c"])
-            .arg(&cfg_path)
-            .creation_flags(CREATE_NO_WINDOW)
+        let mut cmd = Command::new(&core_path);
+        cmd.args(["check", "-c"]).arg(&cfg_path);
+        configure_background_command(&mut cmd);
+        let output = cmd
             .output()
-            .map_err(|e| format!("Failed to run sing-box check: {e}"))?;
+            .map_err(|e| format!("Failed to run {bin} check: {e}"))?;
 
         if output.status.success() {
             Ok("Configuration is valid.".to_string())
@@ -125,10 +139,11 @@ impl SingBoxRunner {
     pub fn start(&mut self, base_dir: &Path, settings: &AppSettings) -> Result<(), String> {
         self.stop();
 
+        let bin = sing_box_binary_name();
         let core_path = find_sing_box_binary(base_dir).ok_or_else(|| {
-            let msg =
-                "sing-box.exe not found. Place it in core\\sing-box.exe next to this executable."
-                    .to_string();
+            let msg = format!(
+                "{bin} not found. Place it inside core/{bin} next to this executable or on PATH."
+            );
             self.state = EngineState::Error(msg.clone());
             msg
         })?;
@@ -142,16 +157,14 @@ impl SingBoxRunner {
         };
 
         // Validate before starting TUN.
-        let check = Command::new(&core_path)
-            .args(["check", "-c"])
-            .arg(&cfg_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| {
-                let msg = format!("Failed to run sing-box check: {e}");
-                self.state = EngineState::Error(msg.clone());
-                msg
-            })?;
+        let mut check_cmd = Command::new(&core_path);
+        check_cmd.args(["check", "-c"]).arg(&cfg_path);
+        configure_background_command(&mut check_cmd);
+        let check = check_cmd.output().map_err(|e| {
+            let msg = format!("Failed to run {bin} check: {e}");
+            self.state = EngineState::Error(msg.clone());
+            msg
+        })?;
 
         if !check.status.success() {
             let err = format!(
@@ -175,18 +188,18 @@ impl SingBoxRunner {
             ),
         );
 
-        let mut child = Command::new(&core_path)
+        let mut run_cmd = Command::new(&core_path);
+        run_cmd
             .args(["run", "-c"])
             .arg(&cfg_path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| {
-                let msg = format!("Failed to start sing-box.exe: {e}");
-                self.state = EngineState::Error(msg.clone());
-                msg
-            })?;
+            .stderr(Stdio::piped());
+        configure_background_command(&mut run_cmd);
+        let mut child = run_cmd.spawn().map_err(|e| {
+            let msg = format!("Failed to start {bin}: {e}");
+            self.state = EngineState::Error(msg.clone());
+            msg
+        })?;
 
         if let Some(job) = &self.job
             && let Err(e) = job.assign(&child)
@@ -225,8 +238,7 @@ impl SingBoxRunner {
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             Self::push_log(&self.logs, "[manager] Stopping sing-box...".to_string());
-            let _ = child.kill();
-            let _ = child.wait();
+            graceful_stop_child(&mut child);
             Self::push_log(&self.logs, "[manager] sing-box stopped.".to_string());
         }
         self.active_settings = None;

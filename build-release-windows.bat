@@ -7,13 +7,14 @@ set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] cargo was not found in PATH or "%USERPROFILE%\.cargo\bin".
+    echo Run setup-windows.bat first to install prerequisites.
     pause
     exit /b 1
 )
 
-echo ========================================
-echo Building Helmx (release)
-echo ========================================
+echo =============================================
+echo Building Helmx for Windows (release)
+echo =============================================
 cargo build --release
 if errorlevel 1 (
     echo.
@@ -36,10 +37,17 @@ if errorlevel 1 (
 
 if exist "core\sing-box.exe" (
     copy /y "core\*" "dist\core\" >nul
+) else (
+    echo [WARNING] core\sing-box.exe not found. Run setup-windows.bat to download it.
 )
 
 echo.
-echo [OK] Release build is ready:
-echo %~dp0dist\helmx.exe
+echo [OK] Windows release output is ready:
+dir /b "dist"
+echo.
+for %%F in ("dist\helmx.exe") do echo Executable: %%~fF (%%~zF bytes)
+echo.
+echo Note: For Linux and macOS builds, run the corresponding .sh script on that OS
+echo       or trigger the manual GitHub Actions workflow "Manual Release Build".
 echo.
 pause

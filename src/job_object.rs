@@ -1,90 +1,174 @@
-use std::mem::size_of;
-use std::os::windows::io::AsRawHandle;
 use std::process::Child;
-use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
-};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(windows)]
+mod imp {
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::ptr::null_mut;
 
-/// Holds a Windows Job Object configured with `KILL_ON_JOB_CLOSE` so that
-/// `sing-box.exe` is automatically terminated if this UI exits or crashes.
-pub struct ChildJobObject {
-    handle: HANDLE,
-}
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-unsafe impl Send for ChildJobObject {}
-unsafe impl Sync for ChildJobObject {}
+    /// Holds a Windows Job Object configured with `KILL_ON_JOB_CLOSE` so that
+    /// `sing-box` is automatically terminated if this UI exits or crashes.
+    pub struct ChildJobObject {
+        handle: HANDLE,
+    }
 
-impl ChildJobObject {
-    pub fn new() -> Result<Self, String> {
-        unsafe {
-            let handle = CreateJobObjectW(null_mut(), null_mut());
-            if handle.is_null() {
-                return Err("CreateJobObjectW failed.".to_string());
+    unsafe impl Send for ChildJobObject {}
+    unsafe impl Sync for ChildJobObject {}
+
+    impl ChildJobObject {
+        pub fn new() -> Result<Self, String> {
+            unsafe {
+                let handle = CreateJobObjectW(null_mut(), null_mut());
+                if handle.is_null() {
+                    return Err("CreateJobObjectW failed.".to_string());
+                }
+
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+                let ok = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(handle);
+                    return Err("SetInformationJobObject failed.".to_string());
+                }
+
+                Ok(Self { handle })
             }
+        }
 
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-            let ok = SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            if ok == 0 {
-                CloseHandle(handle);
-                return Err("SetInformationJobObject failed.".to_string());
+        pub fn assign(&self, child: &Child) -> Result<(), String> {
+            unsafe {
+                let raw = child.as_raw_handle() as HANDLE;
+                let ok = AssignProcessToJobObject(self.handle, raw);
+                if ok == 0 {
+                    return Err("AssignProcessToJobObject failed.".to_string());
+                }
+                Ok(())
             }
-
-            Ok(Self { handle })
         }
     }
 
-    pub fn assign(&self, child: &Child) -> Result<(), String> {
-        unsafe {
-            let raw = child.as_raw_handle() as HANDLE;
-            let ok = AssignProcessToJobObject(self.handle, raw);
-            if ok == 0 {
-                return Err("AssignProcessToJobObject failed.".to_string());
+    impl Drop for ChildJobObject {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.handle.is_null() {
+                    CloseHandle(self.handle);
+                }
             }
+        }
+    }
+
+    pub fn is_elevated() -> bool {
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut return_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut _,
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut return_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation.TokenIsElevated != 0
+        }
+    }
+
+    pub fn graceful_stop_child(child: &mut Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use std::process::Child;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    /// Placeholder on Unix; `SingBoxRunner::stop` sends `SIGTERM` for graceful TUN teardown.
+    pub struct ChildJobObject;
+
+    impl ChildJobObject {
+        pub fn new() -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn assign(&self, _child: &Child) -> Result<(), String> {
             Ok(())
         }
     }
-}
 
-impl Drop for ChildJobObject {
-    fn drop(&mut self) {
+    pub fn is_elevated() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    pub fn graceful_stop_child(child: &mut Child) {
+        let pid = child.id() as libc::pid_t;
         unsafe {
-            if !self.handle.is_null() {
-                CloseHandle(self.handle);
-            }
+            libc::kill(pid, libc::SIGTERM);
         }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
-pub fn is_elevated() -> bool {
-    unsafe {
-        let mut token: HANDLE = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
+#[cfg(not(any(windows, unix)))]
+mod imp {
+    use std::process::Child;
+
+    pub struct ChildJobObject;
+
+    impl ChildJobObject {
+        pub fn new() -> Result<Self, String> {
+            Ok(Self)
         }
-        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut return_len: u32 = 0;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            &mut elevation as *mut _ as *mut _,
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut return_len,
-        );
-        CloseHandle(token);
-        ok != 0 && elevation.TokenIsElevated != 0
+
+        pub fn assign(&self, _child: &Child) -> Result<(), String> {
+            Ok(())
+        }
     }
+
+    pub fn is_elevated() -> bool {
+        false
+    }
+
+    pub fn graceful_stop_child(child: &mut Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+pub use imp::{ChildJobObject, is_elevated};
+
+pub fn graceful_stop_child(child: &mut Child) {
+    imp::graceful_stop_child(child);
 }

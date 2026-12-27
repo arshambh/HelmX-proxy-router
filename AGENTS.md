@@ -1,19 +1,24 @@
 # Helmx — Project Guidelines & Architecture (`AGENTS.md`)
 
 ## 1. Project Overview & Stack
-- **Name:** `Helmx` (binary: `helmx.exe`, directory: `D:\VsProject-2\Helmx`)
-- **Language & Edition:** Rust (`edition = "2024"`, Windows `x86_64-pc-windows-msvc`)
+- **Name:** `Helmx` (binary: `helmx.exe` / `helmx`, directory: `D:\VsProject-2\Helmx`)
+- **Language & Edition:** Rust (`edition = "2024"`, cross-platform: Windows `x86_64`, Linux `x86_64`, macOS `arm64`/`x86_64`)
 - **UI Framework:** `eframe` / `egui` (`0.38.1`) — English-only, native desktop, no WebView2 or .NET runtime required
-- **Core Engine:** `sing-box` (`v1.14.11` Windows amd64, located in `core/sing-box.exe` and copied to `dist/core/`)
-- **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd`, `windows-sys` (`0.101.0`), `winresource` (`0.1.34`)
-- **Goal:** Lightweight Windows rule-based proxy router that creates a `sing-box` TUN interface (`HelmxTun`) and routes traffic to a local upstream proxy (default `127.0.0.1:10810`, SOCKS5 or HTTP). Designed to start with per-process rules and expand cleanly to IP/CIDR, port, protocol (TCP/UDP), and domain rules.
+- **Core Engine:** `sing-box` (`v1.14.11`, located in `core/sing-box[.exe]` or on `PATH`)
+- **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd`, `raw-window-handle` (`0.6.2`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`)
+- **Goal:** Lightweight cross-platform rule-based proxy router that creates a `sing-box` TUN interface (`HelmxTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routes traffic to a local upstream proxy (default `127.0.0.1:10810`, SOCKS5 or HTTP). Designed to start with per-process rules and expand cleanly to IP/CIDR, port, protocol (TCP/UDP), and domain rules.
 
 ## 2. Folder Structure
 ```text
 Helmx/
   Cargo.toml                 # Package metadata ("helmx"), optimized release profile
   build.rs                   # Embeds Windows icon, version info (from CARGO_PKG_VERSION) & UAC manifest
-  build-release.bat          # One-click Windows release builder -> dist/helmx.exe
+  build-release-windows.bat  # One-click Windows release builder -> dist/helmx.exe
+  build-release-linux.sh     # Linux release builder -> dist/helmx
+  build-release-macos.sh     # macOS release builder -> dist/helmx
+  setup-windows.bat          # Windows prerequisites installer (Rust, MSVC, sing-box)
+  setup-linux.sh             # Linux prerequisites installer (apt libs, Rust, sing-box)
+  setup-macos.sh             # macOS prerequisites installer (CLT, Rust, sing-box)
   .github/workflows/release.yml # Manual-only (workflow_dispatch) versioned release workflow
   README.md                  # User setup and usage guide
   AGENTS.md                  # Project guidelines for contributors & agents
@@ -25,6 +30,7 @@ Helmx/
     process_list.rs          # Running process enumeration & grouping via sysinfo
     runner.rs                # Manages sing-box check/start/stop/restart & background log buffer
     tray.rs                  # Native Win32 system tray icon & menu (Shell_NotifyIconW) on dedicated thread
+    updater.rs               # Semver checks, OS/arch sing-box auto-download, progress streaming & self-update
     app.rs                   # egui UI (header, mode bar, Rules / Processes / Settings / Logs tabs)
   core/                      # Unversioned sing-box.exe + libcronet.dll (gitignored)
   dist/                      # Portable release output: helmx.exe + core/ (gitignored)
@@ -78,8 +84,11 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 ```powershell
 .\core\sing-box.exe check -c .\config\singbox-runtime.json
 ```
-Or double-click `build-release.bat` to build and update `dist\helmx.exe`. Keep builds at `0 warnings / 0 errors`.
+Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at `0 warnings / 0 errors`.
+
+- **Cross-platform discipline:** Keep all Win32/Unix APIs gated with `#[cfg(windows)]` / `#[cfg(unix)]` (`windows-sys`, `winresource`, and `libc` live in target-specific sections of `Cargo.toml`). Never hardcode `.exe` extensions or `HelmxTun` outside `models.rs` helpers (`sing_box_binary_name()`, `default_tun_interface_name()`, `default_excluded_processes()`). On macOS, TUN interface names must match `utun[0-9]*`.
 
 ## 8. Git Hygiene
+- **Never commit or push automatically without asking the user first.**
 - Never commit `/target/`, `/dist/`, `/core/`, `/config/`, or `/logs/`.
 - Never commit personal proxy credentials, server configs, or runtime logs.

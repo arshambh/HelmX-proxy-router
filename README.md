@@ -4,9 +4,9 @@
 
 # Helmx
 
-A lightweight, standalone Windows desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local proxy (default **`127.0.0.1:10810` SOCKS5**), powered by **`sing-box` TUN**.
+A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local proxy (default **`127.0.0.1:10810` SOCKS5**), powered by **`sing-box` TUN**.
 
-`Helmx` runs as a single ~10 MB native executable with **no .NET Runtime and no WebView2 required**. It delegates packet capture, TUN routing, DNS hijacking, and upstream forwarding to **`sing-box`**, keeping networking fast, stable, and cleanly decoupled from the UI.
+`Helmx` targets **Windows**, **Linux**, and **macOS** (Apple Silicon & Intel) as a native executable with **no .NET Runtime and no WebView2 required**. It delegates packet capture, TUN routing, DNS hijacking, and upstream forwarding to **`sing-box`**, keeping networking fast, stable, and cleanly decoupled from the UI.
 
 ---
 
@@ -21,10 +21,15 @@ A lightweight, standalone Windows desktop utility written in **Rust (`eframe`/`e
 - **Upstream proxy flexibility:** Supports **SOCKS5** (default) and **HTTP** upstream proxies on any `host:port`, plus optional UDP/443 (QUIC) rejection when using HTTP proxies.
 - **DNS control:** Route DNS queries through the upstream proxy (`1.1.1.1` via `proxy-out`) or directly (`8.8.8.8`), using `hijack-dns` to avoid TUN DNS loops.
 - **Loop prevention:** Automatically routes `sing-box.exe`, `helmx.exe`, configured upstream VPN executables (including **Arman VPN**), and private/LAN IP ranges (`ip_is_private: true`) directly.
-- **Crash-safe teardown:** Attaches `sing-box.exe` to a Windows **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so closing or crashing `Helmx` immediately terminates `sing-box.exe` and removes the `HelmxTun` adapter.
+- **Crash-safe teardown:** On **Windows**, attaches `sing-box` to a **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so closing or crashing `Helmx` immediately terminates `sing-box`. On **Linux/macOS**, sends `SIGTERM` on stop/exit for clean TUN teardown (falling back to `SIGKILL` after 2s).
+- **Built-in updates & auto-download for `sing-box`:**
+  - Checks GitHub Releases for newer **`Helmx`** and **`sing-box`** versions on startup (configurable in **Settings & Exclusions**).
+  - If `Helmx` is downloaded standalone without `core/sing-box`, it automatically detects your OS/architecture (`windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`) and downloads the matching `sing-box` binary.
+  - Shows a live progress bar with percentage and byte count, clearly reports any errors with a **Retry** button, and automatically installs/restarts after download (restarting TUN if `sing-box` was active).
+  - Uses your configured local proxy first and falls back to a direct connection if needed.
 - **Pre-flight config validation:** Runs `sing-box.exe check -c config/singbox-runtime.json` before starting TUN, and includes a manual **Check Config** button.
 - **Live logs & dirty-state tracking:** Streams `sing-box` stdout/stderr into the **Logs** tab and shows an **Apply & Restart** button whenever rules or settings change while TUN is active.
-- **System tray support:** Clicking the window close button (`X`) prompts you to choose **Minimize to Tray** or **Exit** (with a **Remember my choice** checkbox, changeable anytime under **Settings & Exclusions**). Left-click/double-click the tray icon to restore the window, or right-click → **Exit** to shut down `Helmx` and stop `sing-box.exe` completely.
+- **System tray support (Windows):** Clicking the window close button (`X`) prompts you to choose **Minimize to Tray** or **Exit** (with a **Remember my choice** checkbox, changeable anytime under **Settings & Exclusions**). Left-click/double-click the tray icon to restore the window, or right-click → **Exit** to shut down `Helmx` and stop `sing-box` completely. *(On Linux/macOS, closing exits cleanly until native tray backends are added.)*
 - **Embedded UAC manifest & icon:** Release builds automatically prompt for Administrator privileges and carry an embedded application icon (and matching window/taskbar icon).
 
 ---
@@ -87,7 +92,12 @@ You can manage additional exclusions (for example `xray.exe` or `v2ray.exe` if y
 Helmx/
 ├── Cargo.toml                # Package metadata ("helmx"), dependencies & release profile
 ├── build.rs                  # Embeds Windows icon, version info & UAC manifest
-├── build-release.bat         # One-click Windows release build -> dist\helmx.exe
+├── build-release-windows.bat # One-click Windows release build -> dist\helmx.exe
+├── build-release-linux.sh    # Linux release build -> dist/helmx
+├── build-release-macos.sh    # macOS release build -> dist/helmx
+├── setup-windows.bat         # Windows prerequisites installer (Rust, MSVC, sing-box)
+├── setup-linux.sh            # Linux prerequisites installer (apt libs, Rust, sing-box)
+├── setup-macos.sh            # macOS prerequisites installer (CLT, Rust, sing-box)
 ├── AGENTS.md                 # Architecture rules & contributor guidelines
 ├── README.md                 # Documentation
 ├── assets/
@@ -109,18 +119,30 @@ Helmx/
 ## Building from Source
 
 ### Prerequisites
-- Windows 10/11 (`x86_64`)
-- Rust toolchain (`x86_64-pc-windows-msvc`, e.g. via `rustup`)
-- Visual Studio C++ Build Tools (MSVC linker + Windows SDK)
-- `sing-box` Windows amd64 binary placed in `core\sing-box.exe` (download from [SagerNet/sing-box Releases](https://github.com/SagerNet/sing-box/releases))
+- **Rust toolchain** (`stable`)
+- **`sing-box`** binary placed in `core/sing-box` (`core\sing-box.exe` on Windows) or available on `PATH` (download from [SagerNet/sing-box Releases](https://github.com/SagerNet/sing-box/releases))
+- **Windows:** Visual Studio C++ Build Tools (MSVC linker + Windows SDK)
+- **Linux (Debian/Ubuntu):** `pkg-config libssl-dev libgtk-3-dev libglib2.0-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libfontconfig1-dev`
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`). Default TUN interface uses `utun9` (macOS requires `utun[0-9]*`). Run with `sudo` for TUN privileges.
 
-### One-Click Release Build
-Double-click **`build-release.bat`**. It automatically:
-1. Adds `%USERPROFILE%\.cargo\bin` to `PATH`.
-2. Runs `cargo build --release`.
-3. Copies `target\release\helmx.exe` to `dist\helmx.exe` and syncs `core\*` to `dist\core\`.
+### Platform Notes
+| Platform | Default TUN Interface | Elevation | Tray Support | Release Artifact |
+|---|---|---|---|---|
+| **Windows (`x64`)** | `HelmxTun` | UAC manifest (`requireAdministrator`) | Native Win32 tray + close dialog | `.zip` + `.exe` |
+| **Linux (`x64`)** | `helmx0` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
+| **macOS (`arm64` / `x64`)** | `utun9` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
 
-*(If `dist\helmx.exe` is currently running, close it first so the file can be overwritten.)*
+### Setup & Release Build Scripts
+
+Each platform includes a prerequisite setup script and a release build script in the repository root:
+
+| OS | Install Prerequisites | Build Release |
+|---|---|---|
+| **Windows** | `setup-windows.bat` *(Rust, MSVC Build Tools, `core\sing-box.exe`)* | `build-release-windows.bat` |
+| **Linux** | `chmod +x setup-linux.sh && ./setup-linux.sh` *(apt GUI deps, Rust, `core/sing-box`)* | `chmod +x build-release-linux.sh && ./build-release-linux.sh` |
+| **macOS** | `chmod +x setup-macos.sh && ./setup-macos.sh` *(Xcode CLT, Rust, `core/sing-box`)* | `chmod +x build-release-macos.sh && ./build-release-macos.sh` *(optional arg: `aarch64-apple-darwin` or `x86_64-apple-darwin`)* |
+
+*(If `dist\helmx.exe` is currently running on Windows, close it first so the file can be overwritten.)*
 
 ### Manual Commands
 ```powershell
@@ -151,7 +173,7 @@ To build a versioned release from GitHub:
 - **Traffic loops / connections fail immediately:** Ensure your upstream VPN client's own TUN mode is OFF and its core process name is listed in **Settings & Exclusions**.
 - **HTTP proxy & UDP / QUIC:** HTTP proxies do not carry UDP traffic. Keep **"Reject UDP/443 (QUIC) for proxied traffic when using HTTP proxy"** enabled so browsers fall back to TCP, or prefer a **SOCKS5** upstream port.
 - **Windows DNS Client (`svchost.exe`):** Windows often routes app DNS lookups through `svchost.exe`. If blocked domains fail to resolve in Whitelist mode, switch **DNS mode** to **Proxy DNS (`1.1.1.1`)** under **Settings & Exclusions**.
-- **`Could not overwrite dist\helmx.exe` in `build-release.bat`:** Close the running `Helmx` window and re-run the script.
+- **`Could not overwrite dist\helmx.exe` in `build-release-windows.bat`:** Close the running `Helmx` window and re-run the script.
 
 ---
 
@@ -162,7 +184,7 @@ To build a versioned release from GitHub:
 - Protocol rules (`tcp` / `udp`)
 - Domain & domain-suffix rules (`domain`, `domain_suffix`)
 - Multiple saved rule profiles
-- ~~System tray integration (minimize to tray)~~ *(implemented)*
+- ~~System tray integration (minimize to tray)~~ *(Windows implemented; Linux/macOS planned)*
 - Live active-connection monitor via `sing-box` Clash API
 
 ---

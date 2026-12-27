@@ -7,6 +7,7 @@ mod models;
 mod process_list;
 mod runner;
 mod tray;
+mod updater;
 
 use app::HelmxApp;
 use eframe::egui;

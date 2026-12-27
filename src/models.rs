@@ -103,6 +103,7 @@ pub struct AppSettings {
     pub block_quic_on_http: bool,
     pub tun_interface_name: String,
     pub close_behavior: CloseBehavior,
+    pub auto_check_updates: bool,
     pub excluded_core_processes: Vec<String>,
     pub rules: Vec<ProcessRule>,
 }
@@ -117,28 +118,59 @@ impl Default for AppSettings {
             dns_mode: DnsMode::Proxy,
             bypass_private_ips: true,
             block_quic_on_http: true,
-            tun_interface_name: "HelmxTun".to_string(),
+            tun_interface_name: default_tun_interface_name().to_string(),
             close_behavior: CloseBehavior::Ask,
+            auto_check_updates: true,
             excluded_core_processes: default_excluded_processes(),
             rules: Vec::new(),
         }
     }
 }
 
+pub fn sing_box_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "sing-box.exe"
+    } else {
+        "sing-box"
+    }
+}
+
+pub fn default_tun_interface_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        // macOS requires TUN interface names matching `utun[0-9]*`.
+        "utun9"
+    } else if cfg!(target_os = "linux") {
+        // Linux interface names are limited to 15 bytes.
+        "helmx0"
+    } else {
+        "HelmxTun"
+    }
+}
+
 pub fn default_excluded_processes() -> Vec<String> {
-    let mut list = vec![
-        "arman-vpn.exe".to_string(),
-        "arman-vpn-core.exe".to_string(),
-        "arman-vpn-tun.exe".to_string(),
-        "aether.exe".to_string(),
-        "sing-box.exe".to_string(),
-    ];
+    let mut list = if cfg!(windows) {
+        vec![
+            "arman-vpn.exe".to_string(),
+            "arman-vpn-core.exe".to_string(),
+            "arman-vpn-tun.exe".to_string(),
+            "aether.exe".to_string(),
+            "sing-box.exe".to_string(),
+        ]
+    } else {
+        vec![
+            "arman-vpn".to_string(),
+            "arman-vpn-core".to_string(),
+            "arman-vpn-tun".to_string(),
+            "aether".to_string(),
+            "sing-box".to_string(),
+        ]
+    };
     if let Ok(exe) = std::env::current_exe()
         && let Some(file_name) = exe.file_name().and_then(|s| s.to_str())
     {
-        let lower = file_name.to_string();
-        if !list.iter().any(|p| p.eq_ignore_ascii_case(&lower)) {
-            list.push(lower);
+        let current = file_name.to_string();
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(&current)) {
+            list.push(current);
         }
     }
     list
@@ -160,15 +192,29 @@ pub fn runtime_config_path(base_dir: &Path) -> PathBuf {
 }
 
 pub fn find_sing_box_binary(base_dir: &Path) -> Option<PathBuf> {
+    let bin = sing_box_binary_name();
     let candidates = [
-        base_dir.join("core").join("sing-box.exe"),
-        base_dir.join("sing-box.exe"),
-        PathBuf::from("core").join("sing-box.exe"),
-        PathBuf::from("sing-box.exe"),
+        base_dir.join("core").join(bin),
+        base_dir.join(bin),
+        PathBuf::from("core").join(bin),
+        PathBuf::from(bin),
         // Helpful when running `cargo run` from target/debug or target/release
-        base_dir.join("..").join("..").join("core").join("sing-box.exe"),
+        base_dir.join("..").join("..").join("core").join(bin),
     ];
-    candidates.into_iter().find(|p| p.is_file())
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    // Fall back to searching PATH (useful on Linux/macOS package installs).
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 pub fn load_settings(base_dir: &Path) -> AppSettings {
