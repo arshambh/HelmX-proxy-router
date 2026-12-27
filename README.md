@@ -156,8 +156,9 @@ This repository includes a manual-only workflow at `.github/workflows/release.ym
 
 To build a versioned release from GitHub:
 1. Open the **Actions** tab → **Manual Release Build** → **Run workflow**.
-2. Enter the **version** (e.g. `0.2.0` or `v0.2.0`), optionally adjust `sing_box_version` or uncheck `bundle_sing_box` / `create_release`.
-3. Download the versioned `.zip`, standalone `.exe`, and `SHA256SUMS.txt` from the workflow **Artifacts** (and from **Releases** when `create_release` is enabled).
+2. Enter the **version** (e.g. `0.2.0` or `v0.2.0`), choose **release_type** (`stable`, `prerelease`, or `draft`), and optionally write custom **changes** (if left empty, the `## Changes` section is auto-filled from git commits since the previous tag).
+3. Optionally adjust `sing_box_version` or uncheck `bundle_sing_box` / `create_release`.
+4. Download the versioned archives, standalone binaries, and `SHA256SUMS.txt` from **Artifacts** or **Releases**.
 
 ### Validate Generated Config Manually
 ```powershell

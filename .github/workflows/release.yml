@@ -7,6 +7,20 @@ on:
         description: "Release version (e.g. 0.2.0 or v0.2.0)"
         required: true
         type: string
+      release_type:
+        description: "Release type"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - prerelease
+          - draft
+      changes:
+        description: "Optional changelog text for the Changes section (leave empty to auto-fill from git commits)"
+        required: false
+        default: ""
+        type: string
       sing_box_version:
         description: "sing-box version to bundle"
         required: false
@@ -239,6 +253,11 @@ jobs:
     if: ${{ inputs.create_release }}
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository for changelog
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -251,11 +270,84 @@ jobs:
           sha256sum * | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          SING_BOX_VER: ${{ needs.prepare.outputs.sing_box_version }}
+          BUNDLE_SING_BOX: ${{ inputs.bundle_sing_box }}
+          CUSTOM_CHANGES: ${{ inputs.changes }}
+        run: |
+          set -euo pipefail
+          case "${RELEASE_TYPE}" in
+            stable)
+              type_label="Stable"
+              title="Helmx ${RELEASE_TAG}"
+              ;;
+            prerelease)
+              type_label="Pre-release"
+              title="Helmx ${RELEASE_TAG} (Pre-release)"
+              ;;
+            draft)
+              type_label="Draft"
+              title="Helmx ${RELEASE_TAG} (Draft)"
+              ;;
+            *)
+              type_label="${RELEASE_TYPE}"
+              title="Helmx ${RELEASE_TAG}"
+              ;;
+          esac
+
+          if [[ "${BUNDLE_SING_BOX}" == "true" ]]; then
+            sb_note="v${SING_BOX_VER} (bundled)"
+          else
+            sb_note="Not bundled (auto-downloaded on first launch)"
+          fi
+
+          prev_tag="$(git tag --sort=-v:refname | grep -v "^${RELEASE_TAG}$" | head -n 1 || true)"
+          if [[ -n "${CUSTOM_CHANGES// }" ]]; then
+            changes_body="${CUSTOM_CHANGES}"
+          elif [[ -n "${prev_tag}" ]]; then
+            changes_body="$(git log "${prev_tag}..HEAD" --pretty=format:'- %s (%h)' --no-merges)"
+          else
+            changes_body="$(git log -n 15 --pretty=format:'- %s (%h)' --no-merges)"
+          fi
+          if [[ -z "${changes_body// }" ]]; then
+            changes_body="- Maintenance release."
+          fi
+
+          cat > release-notes.md <<EOF
+          **Release type:** ${type_label}
+          **Version:** \`${RELEASE_TAG}\`
+          **sing-box:** ${sb_note}
+
+          ## Changes
+          ${changes_body}
+
+          ## Downloads
+          | Platform | Archive | Standalone Binary |
+          |---|---|---|
+          | **Windows (x64)** | \`helmx-${RELEASE_TAG}-windows-x64.zip\` | \`helmx-${RELEASE_TAG}-windows-x64.exe\` |
+          | **Linux (x64)** | \`helmx-${RELEASE_TAG}-linux-x64.tar.gz\` | \`helmx-${RELEASE_TAG}-linux-x64\` |
+          | **macOS (Apple Silicon)** | \`helmx-${RELEASE_TAG}-macos-arm64.tar.gz\` | \`helmx-${RELEASE_TAG}-macos-arm64\` |
+          | **macOS (Intel)** | \`helmx-${RELEASE_TAG}-macos-x64.tar.gz\` | \`helmx-${RELEASE_TAG}-macos-x64\` |
+
+          Checksums are available in \`SHA256SUMS.txt\`.
+          EOF
+
+          echo "title=${title}" >> "$GITHUB_OUTPUT"
+          cat release-notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: Helmx ${{ needs.prepare.outputs.tag }}
+          name: ${{ steps.notes.outputs.title }}
+          body_path: release-notes.md
+          prerelease: ${{ inputs.release_type == 'prerelease' }}
+          draft: ${{ inputs.release_type == 'draft' }}
+          make_latest: ${{ inputs.release_type == 'stable' && 'true' || 'false' }}
           generate_release_notes: true
-          make_latest: true
           files: all-artifacts/*

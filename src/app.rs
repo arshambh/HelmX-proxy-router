@@ -8,9 +8,8 @@ use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, SingBoxRunner};
 use crate::tray::TrayController;
 use crate::updater::{
-    APP_VERSION, ProxyConfig, UpdateCheckResult, UpdateEvent, UpdateTarget,
-    detect_sing_box_version, is_newer_version, spawn_helmx_update, spawn_sing_box_install,
-    spawn_update_check,
+    APP_VERSION, ProxyConfig, UpdateCheckResult, UpdateEvent, UpdateTarget, is_newer_version,
+    spawn_helmx_update, spawn_sing_box_install, spawn_update_check,
 };
 use eframe::egui;
 #[cfg(windows)]
@@ -103,6 +102,8 @@ pub struct HelmxApp {
     last_refresh: Instant,
     follow_logs: bool,
     // Update state
+    first_frame_at: Option<Instant>,
+    startup_checks_done: bool,
     sing_box_version: Option<String>,
     update_rx: Option<Receiver<UpdateEvent>>,
     checking_updates: bool,
@@ -135,10 +136,8 @@ impl HelmxApp {
         let running_processes = list_running_processes();
         let main_hwnd = extract_win32_hwnd(cc);
         let tray = TrayController::start(cc.egui_ctx.clone(), main_hwnd);
-        let sing_box_version = detect_sing_box_version(&base_dir);
-        let core_missing = find_sing_box_binary(&base_dir).is_none();
 
-        let mut app = Self {
+        Self {
             base_dir,
             settings,
             runner: SingBoxRunner::new(),
@@ -157,7 +156,9 @@ impl HelmxApp {
             running_processes,
             last_refresh: Instant::now(),
             follow_logs: true,
-            sing_box_version,
+            first_frame_at: None,
+            startup_checks_done: false,
+            sing_box_version: None,
             update_rx: None,
             checking_updates: false,
             last_check: None,
@@ -166,15 +167,7 @@ impl HelmxApp {
             dismissed_helmx_banner: false,
             dismissed_sing_box_banner: false,
             restart_tun_after_sb_update: false,
-        };
-
-        if core_missing {
-            app.start_sing_box_download(cc.egui_ctx.clone(), None, None);
-        } else if app.settings.auto_check_updates {
-            app.start_update_check(cc.egui_ctx.clone());
         }
-
-        app
     }
 
     fn proxy_config(&self) -> ProxyConfig {
@@ -380,9 +373,144 @@ impl HelmxApp {
         self.last_refresh = Instant::now();
     }
 
+    fn render_update_banner(&mut self, ui: &mut egui::Ui) {
+        if let Some(dl) = self.active_download.clone() {
+            let (frac, text) = match dl.total {
+                Some(total) if total > 0 => {
+                    let f = (dl.downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                    let pct = f * 100.0;
+                    (
+                        f,
+                        format!(
+                            "{} {:.1}% ({} / {})",
+                            dl.status,
+                            pct,
+                            format_bytes(dl.downloaded),
+                            format_bytes(total)
+                        ),
+                    )
+                }
+                _ => (
+                    0.0,
+                    format!("{} ({})", dl.status, format_bytes(dl.downloaded)),
+                ),
+            };
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(20, 38, 48))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 189, 248)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .text(text)
+                            .animate(dl.total.is_none())
+                            .desired_width(ui.available_width()),
+                    );
+                });
+            ui.add_space(6.0);
+            return;
+        }
+
+        if let Some((target, err)) = self.update_error.clone() {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(48, 22, 22))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(240, 98, 98)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let target_name = match target {
+                            UpdateTarget::Helmx => "Helmx",
+                            UpdateTarget::SingBox => "sing-box",
+                        };
+                        ui.colored_label(
+                            egui::Color32::from_rgb(240, 98, 98),
+                            format!("{target_name} update failed: {err}"),
+                        );
+                        if ui.small_button("Retry").clicked() {
+                            match target {
+                                UpdateTarget::SingBox => {
+                                    self.start_sing_box_download(ui.ctx().clone(), None, None);
+                                }
+                                UpdateTarget::Helmx => {
+                                    if let Some((v, u, n)) = self.helmx_update_available() {
+                                        self.start_helmx_update(ui.ctx().clone(), v, u, n);
+                                    } else {
+                                        self.start_update_check(ui.ctx().clone());
+                                    }
+                                }
+                            }
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            self.update_error = None;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+            return;
+        }
+
+        if !self.dismissed_helmx_banner
+            && let Some((ver, url, name)) = self.helmx_update_available()
+        {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(18, 36, 52))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 189, 248)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(56, 189, 248),
+                            format!("Update available: Helmx v{APP_VERSION} -> v{ver}"),
+                        );
+                        if ui.small_button("Download & Install").clicked() {
+                            self.start_helmx_update(ui.ctx().clone(), ver, url, name);
+                        }
+                        if ui.small_button("Later").clicked() {
+                            self.dismissed_helmx_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        if !self.dismissed_sing_box_banner
+            && let Some((ver, url)) = self.sing_box_update_available()
+        {
+            let cur = self.sing_box_version.clone().unwrap_or_default();
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(18, 42, 30))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(76, 209, 128)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(76, 209, 128),
+                            format!("Update available: sing-box v{cur} -> v{ver}"),
+                        );
+                        if ui.small_button("Update sing-box").clicked() {
+                            self.start_sing_box_download(
+                                ui.ctx().clone(),
+                                Some(ver),
+                                Some(url),
+                            );
+                        }
+                        if ui.small_button("Later").clicked() {
+                            self.dismissed_sing_box_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+    }
+
     fn render_header(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("header_panel").show(ui, |ui| {
             ui.add_space(6.0);
+            self.render_update_banner(ui);
             ui.horizontal(|ui| {
                 ui.heading("Helmx");
                 ui.label(
@@ -450,7 +578,10 @@ impl HelmxApp {
                 };
                 ui.colored_label(egui::Color32::from_rgb(245, 190, 75), priv_msg);
             }
-            if find_sing_box_binary(&self.base_dir).is_none() && self.active_download.is_none() {
+            if self.startup_checks_done
+                && find_sing_box_binary(&self.base_dir).is_none()
+                && self.active_download.is_none()
+            {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let bin = sing_box_binary_name();
@@ -462,106 +593,6 @@ impl HelmxApp {
                         self.start_sing_box_download(ui.ctx().clone(), None, None);
                     }
                 });
-            }
-
-            // Active download progress bar
-            if let Some(dl) = self.active_download.clone() {
-                ui.add_space(4.0);
-                let (frac, text) = match dl.total {
-                    Some(total) if total > 0 => {
-                        let f = (dl.downloaded as f32 / total as f32).clamp(0.0, 1.0);
-                        let pct = f * 100.0;
-                        (
-                            f,
-                            format!(
-                                "{} {:.1}% ({} / {})",
-                                dl.status,
-                                pct,
-                                format_bytes(dl.downloaded),
-                                format_bytes(total)
-                            ),
-                        )
-                    }
-                    _ => (
-                        0.0,
-                        format!("{} ({})", dl.status, format_bytes(dl.downloaded)),
-                    ),
-                };
-                ui.add(
-                    egui::ProgressBar::new(frac)
-                        .text(text)
-                        .animate(dl.total.is_none())
-                        .desired_width(ui.available_width().min(620.0)),
-                );
-            } else if let Some((target, err)) = self.update_error.clone() {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    let target_name = match target {
-                        UpdateTarget::Helmx => "Helmx",
-                        UpdateTarget::SingBox => "sing-box",
-                    };
-                    ui.colored_label(
-                        egui::Color32::from_rgb(240, 98, 98),
-                        format!("{target_name} update failed: {err}"),
-                    );
-                    if ui.small_button("Retry").clicked() {
-                        match target {
-                            UpdateTarget::SingBox => {
-                                self.start_sing_box_download(ui.ctx().clone(), None, None);
-                            }
-                            UpdateTarget::Helmx => {
-                                if let Some((v, u, n)) = self.helmx_update_available() {
-                                    self.start_helmx_update(ui.ctx().clone(), v, u, n);
-                                } else {
-                                    self.start_update_check(ui.ctx().clone());
-                                }
-                            }
-                        }
-                    }
-                    if ui.small_button("Dismiss").clicked() {
-                        self.update_error = None;
-                    }
-                });
-            } else {
-                if !self.dismissed_helmx_banner
-                    && let Some((ver, url, name)) = self.helmx_update_available()
-                {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(56, 189, 248),
-                            format!("New Helmx version available: v{APP_VERSION} -> v{ver}"),
-                        );
-                        if ui.small_button("Download & Install").clicked() {
-                            self.start_helmx_update(ui.ctx().clone(), ver, url, name);
-                        }
-                        if ui.small_button("Later").clicked() {
-                            self.dismissed_helmx_banner = true;
-                        }
-                    });
-                }
-                if !self.dismissed_sing_box_banner
-                    && let Some((ver, url)) = self.sing_box_update_available()
-                {
-                    let cur = self.sing_box_version.clone().unwrap_or_default();
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(76, 209, 128),
-                            format!("New sing-box version available: v{cur} -> v{ver}"),
-                        );
-                        if ui.small_button("Update sing-box").clicked() {
-                            self.start_sing_box_download(
-                                ui.ctx().clone(),
-                                Some(ver),
-                                Some(url),
-                            );
-                        }
-                        if ui.small_button("Later").clicked() {
-                            self.dismissed_sing_box_banner = true;
-                        }
-                    });
-                }
             }
 
             ui.add_space(6.0);
@@ -937,7 +968,13 @@ impl HelmxApp {
                     .sing_box_version
                     .as_deref()
                     .map(|v| format!("v{v}"))
-                    .unwrap_or_else(|| "Missing".to_string());
+                    .unwrap_or_else(|| {
+                        if !self.startup_checks_done || self.checking_updates {
+                            "Checking...".to_string()
+                        } else {
+                            "Missing".to_string()
+                        }
+                    });
                 ui.label(format!("sing-box: {cur_sb}"));
                 if let Some(check) = &self.last_check
                     && let Some(latest) = &check.sing_box_latest
@@ -1228,6 +1265,28 @@ impl eframe::App for HelmxApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.tray.set_main_hwnd(extract_win32_hwnd(frame));
         self.runner.poll();
+
+        // Let the window open and render first, then start update/core checks in background.
+        if !self.startup_checks_done {
+            match self.first_frame_at {
+                None => {
+                    self.first_frame_at = Some(Instant::now());
+                    ui.ctx().request_repaint_after(Duration::from_millis(350));
+                }
+                Some(started) if started.elapsed() >= Duration::from_millis(300) => {
+                    self.startup_checks_done = true;
+                    if find_sing_box_binary(&self.base_dir).is_none() {
+                        self.start_sing_box_download(ui.ctx().clone(), None, None);
+                    } else if self.settings.auto_check_updates {
+                        self.start_update_check(ui.ctx().clone());
+                    }
+                }
+                Some(_) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(120));
+                }
+            }
+        }
+
         self.poll_updates(ui.ctx());
 
         let tray_tip = match self.runner.state() {
