@@ -72,6 +72,10 @@ pub fn default_direct_dns_server() -> String {
     "8.8.8.8".to_string()
 }
 
+pub fn default_proxy_dns_server() -> String {
+    "1.1.1.1".to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloseBehavior {
     Ask,
@@ -175,6 +179,8 @@ pub struct AppSettings {
     pub routing_mode: RoutingMode,
     pub dns_mode: DnsMode,
     pub proxy_dns_protocol: ProxyDnsProtocol,
+    #[serde(default = "default_proxy_dns_server")]
+    pub proxy_dns_server: String,
     #[serde(default = "default_direct_dns_server")]
     pub direct_dns_server: String,
     pub bypass_private_ips: bool,
@@ -196,6 +202,7 @@ impl Default for AppSettings {
             routing_mode: RoutingMode::Whitelist,
             dns_mode: DnsMode::Proxy,
             proxy_dns_protocol: ProxyDnsProtocol::Doh,
+            proxy_dns_server: default_proxy_dns_server(),
             direct_dns_server: default_direct_dns_server(),
             bypass_private_ips: true,
             block_quic_on_http: true,

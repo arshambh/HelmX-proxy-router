@@ -1144,7 +1144,7 @@ impl HelmxApp {
                         .radio_value(
                             &mut self.settings.proxy_dns_protocol,
                             ProxyDnsProtocol::Doh,
-                            "DoH (https://1.1.1.1/dns-query over TCP)",
+                            "DoH (HTTPS over TCP)",
                         )
                         .changed()
                     {
@@ -1154,13 +1154,37 @@ impl HelmxApp {
                         .radio_value(
                             &mut self.settings.proxy_dns_protocol,
                             ProxyDnsProtocol::Udp,
-                            "UDP (1.1.1.1:53)",
+                            "UDP",
                         )
                         .changed()
                     {
                         changed = true;
                     }
                 });
+
+                ui.label("Proxy DNS servers (separate by Enter, ',' or ';'):");
+                let proxy_dns_hint = match self.settings.proxy_dns_protocol {
+                    ProxyDnsProtocol::Doh => "e.g. https://1.1.1.1/dns-query\nhttps://dns.google/dns-query",
+                    ProxyDnsProtocol::Udp => "e.g. 1.1.1.1\n8.8.8.8:53",
+                };
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.settings.proxy_dns_server)
+                            .hint_text(proxy_dns_hint)
+                            .desired_rows(2)
+                            .desired_width(300.0),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Queried sequentially through the upstream proxy. Supports full DoH URLs, IPs, hostnames, and optional :port.",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                );
             }
 
             ui.add_space(4.0);
