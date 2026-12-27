@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Helmx — Rule-Based Traffic Router</title>
+  <meta name="description" content="Lightweight Rust desktop app for rule-based traffic routing (process, host, IP, port, protocol) powered by sing-box TUN." />
+  <link rel="icon" type="image/png" href="helmx.png" />
+  <style>
+    :root {
+      --bg: #0b1017;
+      --bg-elev: #121a24;
+      --card: rgba(20, 29, 41, 0.72);
+      --card-border: rgba(96, 130, 158, 0.22);
+      --text: #e8eef5;
+      --muted: #93a4b8;
+      --green: #4cd180;
+      --cyan: #38bdf8;
+      --amber: #f5be4b;
+      --red: #f06262;
+      --grad: linear-gradient(135deg, #4cd180 0%, #38bdf8 100%);
+      --radius: 16px;
+      --max: 1120px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(640px 420px at 18% 8%, rgba(76, 209, 128, 0.14), transparent 65%),
+        radial-gradient(680px 460px at 84% 12%, rgba(56, 189, 248, 0.14), transparent 65%),
+        radial-gradient(500px 360px at 50% 95%, rgba(56, 189, 248, 0.06), transparent 70%);
+      z-index: -1;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(14px);
+      background: rgba(11, 16, 23, 0.72);
+      border-bottom: 1px solid var(--card-border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 68px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 1.15rem;
+      letter-spacing: -0.01em;
+    }
+    .brand img {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.94rem;
+      transition: color 0.2s ease;
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.96rem;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--grad);
+      color: #081219;
+      box-shadow: 0 10px 28px rgba(56, 189, 248, 0.2);
+    }
+    .btn-primary:hover {
+      box-shadow: 0 14px 34px rgba(76, 209, 128, 0.26);
+    }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      border-color: var(--card-border);
+    }
+    .btn-secondary:hover {
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .btn-sm {
+      padding: 8px 14px;
+      font-size: 0.85rem;
+      border-radius: 8px;
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      padding: 86px 0 64px;
+    }
+    .hero-icon-wrap {
+      position: relative;
+      display: inline-flex;
+      margin-bottom: 24px;
+    }
+    .hero-icon-wrap::before {
+      content: "";
+      position: absolute;
+      inset: -14px;
+      border-radius: 36px;
+      background: var(--grad);
+      opacity: 0.22;
+      filter: blur(22px);
+      z-index: -1;
+    }
+    .hero-icon {
+      width: 96px;
+      height: 96px;
+      border-radius: 22px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    }
+    .badge-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 22px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+    }
+    .dot.pre { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+
+    h1 {
+      font-size: clamp(2.4rem, 5vw, 3.8rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin-bottom: 18px;
+    }
+    .grad-text {
+      background: var(--grad);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero-sub {
+      max-width: 680px;
+      margin: 0 auto 32px;
+      color: var(--muted);
+      font-size: clamp(1.02rem, 1.8vw, 1.18rem);
+    }
+    .hero-actions {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .hero-meta {
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+    .hero-meta code {
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px 7px;
+      border-radius: 6px;
+      color: var(--text);
+    }
+
+    /* Sections */
+    section {
+      padding: 56px 0;
+    }
+    .section-head {
+      text-align: center;
+      margin-bottom: 36px;
+    }
+    .section-head h2 {
+      font-size: clamp(1.6rem, 3vw, 2.2rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    .section-head p {
+      color: var(--muted);
+      max-width: 600px;
+      margin: 0 auto;
+    }
+
+    /* Grid cards */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius);
+      padding: 22px;
+      backdrop-filter: blur(10px);
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .card:hover {
+      border-color: rgba(76, 209, 128, 0.45);
+      transform: translateY(-2px);
+    }
+    .card.recommended {
+      border-color: rgba(76, 209, 128, 0.72);
+      box-shadow: 0 0 0 1px rgba(76, 209, 128, 0.2), 0 18px 40px rgba(76, 209, 128, 0.08);
+    }
+    .icon-box {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(76, 209, 128, 0.12);
+      border: 1px solid rgba(76, 209, 128, 0.25);
+      font-size: 1.25rem;
+      margin-bottom: 14px;
+    }
+    .card h3 {
+      font-size: 1.06rem;
+      margin-bottom: 8px;
+      font-weight: 650;
+    }
+    .card p {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    /* Download cards */
+    .dl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .pill-green {
+      background: rgba(76, 209, 128, 0.16);
+      color: var(--green);
+      border: 1px solid rgba(76, 209, 128, 0.35);
+    }
+    .pill-amber {
+      background: rgba(245, 190, 75, 0.14);
+      color: var(--amber);
+      border: 1px solid rgba(245, 190, 75, 0.35);
+    }
+    .pill-cyan {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--cyan);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .dl-meta {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin: 6px 0 16px;
+      min-height: 20px;
+    }
+    .dl-btns {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Release notes */
+    .notes-box {
+      margin-top: 22px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius);
+      padding: 24px;
+    }
+    .notes-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .notes-body {
+      color: #c8d5e3;
+      font-size: 0.92rem;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      max-height: 300px;
+      overflow-y: auto;
+      line-height: 1.55;
+    }
+
+    /* Steps */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 18px;
+    }
+    .step-num {
+      display: inline-flex;
+      width: 30px;
+      height: 30px;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--grad);
+      color: #081219;
+      font-weight: 800;
+      font-size: 0.9rem;
+      margin-bottom: 12px;
+    }
+
+    /* Code preview */
+    .rule-snippet {
+      margin-top: 10px;
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    footer {
+      margin-top: 40px;
+      border-top: 1px solid var(--card-border);
+      padding: 32px 0 42px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .foot-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    .foot-links {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .foot-links a {
+      color: var(--muted);
+      text-decoration: none;
+    }
+    .foot-links a:hover { color: var(--text); }
+
+    @media (max-width: 640px) {
+      .hero { padding: 62px 0 44px; }
+      .nav-links { gap: 14px; font-size: 0.88rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="#" class="brand">
+        <img src="helmx.png" alt="Helmx logo" />
+        <span>Helmx</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#downloads">Downloads</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-icon-wrap">
+          <img class="hero-icon" src="helmx.png" alt="Helmx App Icon" />
+        </div>
+        <div>
+          <span class="badge-row" id="version-badge">
+            <span class="dot" id="version-dot"></span>
+            <span id="version-text">Checking latest release...</span>
+          </span>
+        </div>
+        <h1>Steer every packet with <span class="grad-text">Helmx</span></h1>
+        <p class="hero-sub">
+          Lightweight, native <strong>Rust</strong> desktop app for rule-based traffic routing —
+          route by <strong>process, domain, IP range, wildcard, port, or protocol</strong>
+          powered by <strong>sing-box TUN</strong>.
+        </p>
+        <div class="hero-actions">
+          <a id="primary-download" class="btn btn-primary" href="#downloads">Download Latest Release</a>
+          <a class="btn btn-secondary" href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">View Source on GitHub</a>
+        </div>
+        <p class="hero-meta" id="hero-meta">
+          Cross-platform: <code>Windows x64</code> · <code>Linux x64</code> · <code>macOS arm64 / x64</code>
+        </p>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built for precision & speed</h2>
+          <p>Zero .NET or WebView runtime overhead — native egui interface orchestrating sing-box cleanly.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="icon-box">🧭</div>
+            <h3>Process Routing</h3>
+            <p>Choose <strong>Whitelist</strong> (only selected apps proxied) or <strong>Blacklist</strong> (all apps except selected), matching by name or full path with a live process picker.</p>
+          </div>
+          <div class="card">
+            <div class="icon-box">🎯</div>
+            <h3>Host, IP &amp; Port Rules</h3>
+            <p>Proxifier-style prioritized rules with multi-line input and actions for <strong>Proxy</strong>, <strong>Direct</strong>, or <strong>Block</strong>.</p>
+            <span class="rule-snippet">*.domain.com · 10.*.*.* · 8000-9000</span>
+          </div>
+          <div class="card">
+            <div class="icon-box">🛡️</div>
+            <h3>Smart DNS &amp; Fallbacks</h3>
+            <p>Choose <strong>DoH</strong> (over TCP) or <strong>UDP</strong> for proxy DNS, plus multiple <strong>Direct DNS</strong> servers with sequential <code>evaluate</code> fallback for internal domains.</p>
+          </div>
+          <div class="card">
+            <div class="icon-box">⚡</div>
+            <h3>Auto-Updates &amp; Core Setup</h3>
+            <p>Checks for new <strong>Helmx</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.</p>
+          </div>
+          <div class="card">
+            <div class="icon-box">📋</div>
+            <h3>Clean Leveled Logs</h3>
+            <p>ANSI-free, color-coded <code>ERROR</code> / <code>WARN</code> / <code>INFO</code> / <code>DEBUG</code> viewer with live counters, search filter, clipboard copy, and file export.</p>
+          </div>
+          <div class="card">
+            <div class="icon-box">🔒</div>
+            <h3>Crash-Safe &amp; Loop-Free</h3>
+            <p>Windows Job Object teardown (<code>SIGTERM</code> on Unix), private IP bypass, protected core exclusions, and pre-flight <code>sing-box check</code> validation.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads -->
+    <section id="downloads">
+      <div class="container">
+        <div class="section-head">
+          <h2>Download latest release</h2>
+          <p id="download-subtitle">Automatically fetched from GitHub Releases.</p>
+        </div>
+
+        <div class="grid-4" id="download-grid">
+          <div class="card" data-os="windows-x64">
+            <div class="dl-top">
+              <h3>Windows (x64)</h3>
+              <span class="pill pill-cyan" id="tag-windows-x64" style="display:none">Recommended</span>
+            </div>
+            <p class="dl-meta" id="meta-windows-x64">Loading asset info...</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary btn-sm" id="zip-windows-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Portable (.zip)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-windows-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone (.exe)</a>
+            </div>
+          </div>
+
+          <div class="card" data-os="linux-x64">
+            <div class="dl-top">
+              <h3>Linux (x64)</h3>
+              <span class="pill pill-cyan" id="tag-linux-x64" style="display:none">Recommended</span>
+            </div>
+            <p class="dl-meta" id="meta-linux-x64">Loading asset info...</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary btn-sm" id="zip-linux-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-linux-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+            </div>
+          </div>
+
+          <div class="card" data-os="macos-arm64">
+            <div class="dl-top">
+              <h3>macOS (Apple Silicon)</h3>
+              <span class="pill pill-cyan" id="tag-macos-arm64" style="display:none">Recommended</span>
+            </div>
+            <p class="dl-meta" id="meta-macos-arm64">Loading asset info...</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary btn-sm" id="zip-macos-arm64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-macos-arm64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+            </div>
+          </div>
+
+          <div class="card" data-os="macos-x64">
+            <div class="dl-top">
+              <h3>macOS (Intel)</h3>
+              <span class="pill pill-cyan" id="tag-macos-x64" style="display:none">Recommended</span>
+            </div>
+            <p class="dl-meta" id="meta-macos-x64">Loading asset info...</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary btn-sm" id="zip-macos-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-macos-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="notes-box" id="release-notes-box" style="display:none">
+          <div class="notes-head">
+            <div>
+              <strong id="notes-title">Release Notes</strong>
+              <span id="notes-type-pill" class="pill pill-green" style="margin-left:8px">Stable</span>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <a id="checksums-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener" style="display:none">SHA256SUMS.txt</a>
+              <a id="all-releases-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">All Releases</a>
+            </div>
+          </div>
+          <div class="notes-body" id="notes-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <h2>Quick start</h2>
+          <p>Up and running in three steps.</p>
+        </div>
+        <div class="steps">
+          <div class="card">
+            <span class="step-num">1</span>
+            <h3>Keep one TUN active</h3>
+            <p>Disable TUN / System Proxy in your upstream VPN client so only its local SOCKS5 or HTTP port is listening.</p>
+          </div>
+          <div class="card">
+            <span class="step-num">2</span>
+            <h3>Enter Proxy IP &amp; Port</h3>
+            <p>Launch Helmx with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. Helmx remembers it automatically.</p>
+          </div>
+          <div class="card">
+            <span class="step-num">3</span>
+            <h3>Add Rules &amp; Start TUN</h3>
+            <p>Pick apps in <strong>Process Rules</strong> or define fine-grained <strong>Host &amp; Port</strong> rules, then click <strong>Start TUN</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>Helmx — Built with Rust, egui &amp; sing-box</div>
+      <div class="foot-links">
+        <a href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/arshambh/helmx-proxy-router/issues" target="_blank" rel="noopener">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const REPO = "arshambh/helmx-proxy-router";
+      const RELEASES_URL = `https://github.com/${REPO}/releases`;
+      const API_RELEASES = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
+
+      function formatBytes(bytes) {
+        if (!bytes) return "";
+        const mb = bytes / (1024 * 1024);
+        return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+      }
+
+      function detectPlatform() {
+        const ua = (navigator.userAgent || "").toLowerCase();
+        const plat = (navigator.platform || "").toLowerCase();
+        if (ua.includes("win") || plat.includes("win")) return "windows-x64";
+        if (ua.includes("linux") || plat.includes("linux")) return "linux-x64";
+        if (ua.includes("mac") || plat.includes("mac")) {
+          if (ua.includes("arm") || ua.includes("aarch64")) return "macos-arm64";
+          return "macos-arm64";
+        }
+        return "windows-x64";
+      }
+
+      function highlightRecommended(osKey, release) {
+        const card = document.querySelector(`.card[data-os="${osKey}"]`);
+        const tag = document.getElementById(`tag-${osKey}`);
+        if (card) card.classList.add("recommended");
+        if (tag) tag.style.display = "inline-block";
+
+        if (release && Array.isArray(release.assets)) {
+          const ext = osKey === "windows-x64" ? ".zip" : ".tar.gz";
+          const asset = release.assets.find(a => a.name.toLowerCase().endsWith(`-${osKey}${ext}`));
+          if (asset) {
+            const btn = document.getElementById("primary-download");
+            const labelMap = {
+              "windows-x64": "Windows x64",
+              "linux-x64": "Linux x64",
+              "macos-arm64": "macOS (Apple Silicon)",
+              "macos-x64": "macOS (Intel)"
+            };
+            btn.href = asset.browser_download_url;
+            btn.textContent = `Download ${release.tag_name} for ${labelMap[osKey]}`;
+          }
+        }
+      }
+
+      const detected = detectPlatform();
+      highlightRecommended(detected, null);
+
+      async function loadLatestRelease() {
+        const badgeText = document.getElementById("version-text");
+        const badgeDot = document.getElementById("version-dot");
+        const subtitle = document.getElementById("download-subtitle");
+
+        try {
+          const res = await fetch(API_RELEASES, {
+            headers: { Accept: "application/vnd.github+json" }
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const releases = await res.json();
+          const usable = releases.filter(r => !r.draft);
+          if (!usable.length) {
+            badgeText.textContent = "No published release yet";
+            subtitle.textContent = "Trigger Manual Release Build in GitHub Actions to publish a release.";
+            return;
+          }
+
+          const latest = usable.find(r => !r.prerelease) || usable[0];
+          const isPre = !!latest.prerelease;
+          const date = latest.published_at ? new Date(latest.published_at).toLocaleDateString() : "";
+
+          badgeText.textContent = `${latest.tag_name} · ${isPre ? "Pre-release" : "Stable"}${date ? " · " + date : ""}`;
+          if (isPre) badgeDot.classList.add("pre");
+          subtitle.textContent = `Showing ${latest.tag_name} (${isPre ? "Pre-release" : "Stable"}) — ${latest.assets.length} asset(s).`;
+
+          const map = [
+            { key: "windows-x64", zipExt: ".zip", binExt: ".exe" },
+            { key: "linux-x64", zipExt: ".tar.gz", binExt: "" },
+            { key: "macos-arm64", zipExt: ".tar.gz", binExt: "" },
+            { key: "macos-x64", zipExt: ".tar.gz", binExt: "" }
+          ];
+
+          for (const item of map) {
+            const zipAsset = latest.assets.find(a =>
+              a.name.toLowerCase().endsWith(`-${item.key}${item.zipExt}`)
+            );
+            const binAsset = latest.assets.find(a => {
+              const lower = a.name.toLowerCase();
+              if (item.binExt) return lower.endsWith(`-${item.key}${item.binExt}`);
+              return lower.endsWith(`-${item.key}`);
+            });
+
+            const zipBtn = document.getElementById(`zip-${item.key}`);
+            const binBtn = document.getElementById(`bin-${item.key}`);
+            const meta = document.getElementById(`meta-${item.key}`);
+
+            if (zipAsset) {
+              zipBtn.href = zipAsset.browser_download_url;
+              zipBtn.textContent = `Bundle (${item.zipExt}) · ${formatBytes(zipAsset.size)}`;
+            } else {
+              zipBtn.href = latest.html_url || RELEASES_URL;
+              zipBtn.textContent = "View on Releases";
+            }
+
+            if (binAsset) {
+              binBtn.href = binAsset.browser_download_url;
+              binBtn.textContent = `Standalone · ${formatBytes(binAsset.size)}`;
+            } else {
+              binBtn.style.display = "none";
+            }
+
+            if (zipAsset || binAsset) {
+              meta.textContent = `${latest.tag_name} · ${zipAsset ? "Includes sing-box" : "Binary only"}`;
+            } else {
+              meta.textContent = "Asset not included in this release";
+            }
+          }
+
+          const sums = latest.assets.find(a => a.name.toUpperCase() === "SHA256SUMS.TXT");
+          if (sums) {
+            const sumsLink = document.getElementById("checksums-link");
+            sumsLink.href = sums.browser_download_url;
+            sumsLink.style.display = "inline-flex";
+          }
+
+          highlightRecommended(detected, latest);
+
+          const notesBox = document.getElementById("release-notes-box");
+          const notesTitle = document.getElementById("notes-title");
+          const notesPill = document.getElementById("notes-type-pill");
+          const notesBody = document.getElementById("notes-body");
+          notesTitle.textContent = latest.name || `Helmx ${latest.tag_name}`;
+          notesPill.textContent = isPre ? "Pre-release" : "Stable";
+          notesPill.className = `pill ${isPre ? "pill-amber" : "pill-green"}`;
+          notesBody.textContent = (latest.body || "No release notes provided.").trim();
+          notesBox.style.display = "block";
+        } catch (err) {
+          badgeText.textContent = "GitHub Releases";
+          subtitle.textContent = "Could not load live release info — open Releases directly on GitHub.";
+          document.querySelectorAll(".dl-meta").forEach(el => {
+            el.textContent = "Open GitHub Releases to download";
+          });
+        }
+      }
+
+      loadLatestRelease();
+    })();
+  </script>
+</body>
+</html>
