@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fa" dir="rtl">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HelmX — Rule-Based Traffic Router</title>
-  <meta name="description" content="Lightweight Rust desktop app for rule-based traffic routing (process, host, IP, port, protocol) powered by sing-box TUN." />
+  <title>HelmX — مسیریاب قانون‌محور ترافیک</title>
+  <meta name="description" content="برنامه دسکتاپ سبک نوشته‌شده با Rust برای مسیریابی قانون‌محور ترافیک (پردازش، دامنه، IP، پورت و پروتکل) مبتنی بر sing-box TUN." />
   <link rel="icon" type="image/png" href="helmx.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -574,8 +574,8 @@
         <a href="#quickstart" data-i18n="nav_quickstart">Quick Start</a>
         <a href="https://github.com/arshambh/HelmX-proxy-router" target="_blank" rel="noopener" data-i18n="nav_github">GitHub</a>
         <div class="lang-toggle" role="group" aria-label="Language switcher">
-          <button type="button" class="lang-btn active" id="lang-en" data-lang="en">EN</button>
-          <button type="button" class="lang-btn" id="lang-fa" data-lang="fa">فا</button>
+          <button type="button" class="lang-btn" id="lang-en" data-lang="en">EN</button>
+          <button type="button" class="lang-btn active" id="lang-fa" data-lang="fa">فا</button>
         </div>
       </nav>
     </div>
@@ -908,7 +908,7 @@
         }
       };
 
-      let currentLang = "en";
+      let currentLang = "fa";
       try {
         const saved = localStorage.getItem(LANG_KEY);
         if (saved === "fa" || saved === "en") currentLang = saved;

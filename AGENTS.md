@@ -26,8 +26,8 @@ HelmX/
   assets/
     helmx.png                # App icon (256x256 RGBA, also embedded into egui viewport)
     helmx.ico                # Multi-resolution Windows icon (16–256px)
-  README.md                  # User setup and usage guide (English)
-  README.fa.md               # User setup and usage guide (Persian)
+  README.md                  # User setup and usage guide (Persian default)
+  README.en.md               # User setup and usage guide (English)
   AGENTS.md                  # Project guidelines for contributors & agents
   src/
     main.rs                  # Entry point (windows_subsystem = "windows" in release) & viewport icon
