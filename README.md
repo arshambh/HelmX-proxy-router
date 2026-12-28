@@ -47,6 +47,55 @@
 
 ---
 
+## نصب و راه‌اندازی
+
+### ویندوز (`x64`)
+1. فایل `HelmX-v<version>-windows-x64.zip` را از صفحه **Releases** دانلود کنید (شامل `sing-box.exe` و `libcronet.dll`).
+2. فایل را در یک پوشه دائمی (مثلاً `C:\Tools\HelmX\`) استخراج کنید.
+3. فایل `HelmX.exe` را اجرا کرده و درخواست دسترسی Administrator (UAC) را تأیید نمایید.
+   - تنظیمات و کانفیگ‌ها در پوشه `config/` کنار `HelmX.exe` ذخیره می‌شوند.
+
+### مک‌اواس (Apple Silicon و Intel)
+1. فایل نصب متناسب با معماری سیستم را از **Releases** دانلود کنید:
+   - **Apple Silicon (M1/M2/M3/M4):** `HelmX-v<version>-macos-arm64.dmg`
+   - **Intel:** `HelmX-v<version>-macos-x64.dmg`
+2. فایل `.dmg` را باز کنید و برنامه **`HelmX.app`** را داخل **`Applications`** بکشید.
+3. **اولین اجرا (برنامه بدون گواهی Apple Developer — Gatekeeper):**
+   اگر macOS هشدار داد که `HelmX` باز نمی‌شود یا damaged است، یک‌بار دستور زیر را در Terminal اجرا کنید:
+
+</div>
+
+```bash
+xattr -cr /Applications/HelmX.app
+```
+
+<div dir="rtl">
+
+4. برنامه **`HelmX`** را از Applications یا Spotlight باز کنید و رمز مک خود را وارد نمایید (برای ساخت رابط شبکه `utun` لازم است).
+   - تنظیمات کاربر در `~/Library/Application Support/HelmX/config/rules.json` ذخیره می‌شود.
+   - هسته `sing-box` داخل `HelmX.app/Contents/Resources/core/sing-box` قرار دارد.
+   - *(نسخه پرتابل: فایل `HelmX-v<version>-macos-<arch>.tar.gz` را استخراج کرده و با `sudo ./HelmX` اجرا کنید.)*
+
+### لینوکس (Ubuntu / Debian `.deb`)
+1. فایل `HelmX-v<version>-linux-x64.deb` را از **Releases** دانلود کنید.
+2. با دستور `apt` نصب نمایید تا وابستگی‌ها به‌صورت خودکار نصب شوند:
+
+</div>
+
+```bash
+sudo apt install ./HelmX-v<version>-linux-x64.deb
+```
+
+<div dir="rtl">
+
+3. **`HelmX`** را از منوی برنامه‌ها اجرا کنید (در محیط‌های X11/Wayland با `pkexec` رمز ادمین می‌پرسد) یا در ترمینال دستور `helmx` (و برای حالت بدون گرافیک `sudo helmx`) را بزنید.
+   - باینری برنامه و `sing-box` در `/opt/helmx/` نصب می‌شوند.
+   - تنظیمات کاربر در `~/.local/share/helmx/config/rules.json` ذخیره می‌شود.
+   - حذف برنامه: `sudo apt remove helmx`.
+   - *(نسخه پرتابل برای سایر توزیع‌ها: `HelmX-v<version>-linux-x64.tar.gz` را استخراج کرده و با `sudo ./HelmX` اجرا کنید.)*
+
+---
+
 ## ساختار پوشه اجرا (Portable)
 
 </div>
@@ -157,8 +206,8 @@ HelmX/
 | Platform | Default TUN Interface | Elevation | Tray Support | Release Artifact |
 |---|---|---|---|---|
 | **Windows (`x64`)** | `HelmXTun` | UAC manifest (`requireAdministrator`) | Native Win32 tray + close dialog | `.zip` + `.exe` |
-| **Linux (`x64`)** | `helmx0` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
-| **macOS (`arm64` / `x64`)** | `utun9` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
+| **Linux (`x64`)** | `helmx0` | `pkexec` launcher / `sudo` (`geteuid() == 0`) | Planned | `.deb` + `.tar.gz` + binary |
+| **macOS (`arm64` / `x64`)** | `utun9` | macOS admin prompt (`osascript`) / `sudo` (`geteuid() == 0`) | Planned | `.dmg` + `.tar.gz` + binary |
 
 <div dir="rtl">
 

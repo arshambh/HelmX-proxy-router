@@ -43,6 +43,43 @@ A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** 
 
 ---
 
+## Installation
+
+### Windows (x64)
+1. Download `HelmX-v<version>-windows-x64.zip` from **Releases** (includes `sing-box.exe` and `libcronet.dll`).
+2. Extract the archive to a permanent folder (for example `C:\Tools\HelmX\`).
+3. Run `HelmX.exe` and approve the Administrator (UAC) prompt.
+   - Settings and generated configs are saved in `config/` next to `HelmX.exe`.
+
+### macOS (Apple Silicon & Intel)
+1. Download the matching installer from **Releases**:
+   - **Apple Silicon (M1/M2/M3/M4):** `HelmX-v<version>-macos-arm64.dmg`
+   - **Intel:** `HelmX-v<version>-macos-x64.dmg`
+2. Open the `.dmg` file and drag **`HelmX.app`** into **`Applications`**.
+3. **First launch (unsigned app — Gatekeeper):**
+   If macOS warns that `HelmX` cannot be opened or is damaged, clear the quarantine flag once in Terminal:
+   ```bash
+   xattr -cr /Applications/HelmX.app
+   ```
+4. Launch **`HelmX`** from Applications or Spotlight and enter your macOS password when prompted (needed to create the `utun` network interface).
+   - User settings are saved in `~/Library/Application Support/HelmX/config/rules.json`.
+   - `sing-box` is bundled inside `HelmX.app/Contents/Resources/core/sing-box`.
+   - *(Portable alternative: extract `HelmX-v<version>-macos-<arch>.tar.gz` and run `sudo ./HelmX`.)*
+
+### Linux (Ubuntu / Debian `.deb`)
+1. Download `HelmX-v<version>-linux-x64.deb` from **Releases**.
+2. Install it with `apt` (automatically resolves runtime libraries):
+   ```bash
+   sudo apt install ./HelmX-v<version>-linux-x64.deb
+   ```
+3. Launch **`HelmX`** from your application menu (prompts for your password via `pkexec` on X11/Wayland) or run `helmx` in a terminal (`sudo helmx` for headless/CLI environments).
+   - App binary and bundled `sing-box` are installed under `/opt/helmx/`.
+   - User settings are saved in `~/.local/share/helmx/config/rules.json`.
+   - To uninstall: `sudo apt remove helmx`.
+   - *(Portable alternative for other distros: extract `HelmX-v<version>-linux-x64.tar.gz` and run `sudo ./HelmX`.)*
+
+---
+
 ## Directory Layout (Runtime / Portable)
 
 ```text
@@ -140,8 +177,8 @@ HelmX/
 | Platform | Default TUN Interface | Elevation | Tray Support | Release Artifact |
 |---|---|---|---|---|
 | **Windows (`x64`)** | `HelmXTun` | UAC manifest (`requireAdministrator`) | Native Win32 tray + close dialog | `.zip` + `.exe` |
-| **Linux (`x64`)** | `helmx0` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
-| **macOS (`arm64` / `x64`)** | `utun9` | `sudo` (`geteuid() == 0`) | Planned | `.tar.gz` + binary |
+| **Linux (`x64`)** | `helmx0` | `pkexec` launcher / `sudo` (`geteuid() == 0`) | Planned | `.deb` + `.tar.gz` + binary |
+| **macOS (`arm64` / `x64`)** | `utun9` | macOS admin prompt (`osascript`) / `sudo` (`geteuid() == 0`) | Planned | `.dmg` + `.tar.gz` + binary |
 
 ### Setup & Release Build Scripts
 

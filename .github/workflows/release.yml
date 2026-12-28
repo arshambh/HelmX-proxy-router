@@ -219,6 +219,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           MAT_NAME: ${{ matrix.name }}
           TARGET: ${{ matrix.target }}
@@ -235,6 +236,7 @@ jobs:
             local sb_arch="$4"
             local base_name="HelmX-${RELEASE_TAG}-${mat_name}"
             local pkg_dir="release-out/${base_name}"
+            local bundled_sb=""
             mkdir -p "${pkg_dir}" "release-out/artifacts"
 
             local built_bin="target/${target}/release/HelmX"
@@ -257,9 +259,37 @@ jobs:
               fi
               cp "${sb_bin}" "${pkg_dir}/core/sing-box"
               chmod +x "${pkg_dir}/core/sing-box"
+              bundled_sb="${pkg_dir}/core/sing-box"
             fi
 
             tar -czf "release-out/artifacts/${base_name}.tar.gz" -C "release-out" "${base_name}"
+
+            if [[ "${sb_os}" == "darwin" ]]; then
+              local sb_args=()
+              if [[ -n "${bundled_sb}" ]]; then
+                sb_args=(--sing-box "${bundled_sb}")
+              fi
+              bash packaging/build-macos-dmg.sh \
+                --arch-label "${mat_name}" \
+                --version "${RELEASE_VERSION}" \
+                --tag "${RELEASE_TAG}" \
+                --binary "${built_bin}" \
+                --out-dir "release-out/artifacts" \
+                ${sb_args[@]+"${sb_args[@]}"}
+            elif [[ "${sb_os}" == "linux" ]]; then
+              local sb_args=()
+              if [[ -n "${bundled_sb}" ]]; then
+                sb_args=(--sing-box "${bundled_sb}")
+              fi
+              bash packaging/build-linux-deb.sh \
+                --arch-label "${mat_name}" \
+                --deb-arch "${sb_arch}" \
+                --version "${RELEASE_VERSION}" \
+                --tag "${RELEASE_TAG}" \
+                --binary "${built_bin}" \
+                --out-dir "release-out/artifacts" \
+                ${sb_args[@]+"${sb_args[@]}"}
+            fi
           }
 
           if [[ "${MAT_NAME}" == "macos" ]]; then
@@ -356,12 +386,12 @@ jobs:
           ${changes_body}
 
           ## Downloads
-          | Platform | Archive | Standalone Binary |
+          | Platform | Installer / Archive | Standalone Binary |
           |---|---|---|
           | **Windows (x64)** | \`HelmX-${RELEASE_TAG}-windows-x64.zip\` | \`HelmX-${RELEASE_TAG}-windows-x64.exe\` |
-          | **Linux (x64)** | \`HelmX-${RELEASE_TAG}-linux-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-linux-x64\` |
-          | **macOS (Apple Silicon)** | \`HelmX-${RELEASE_TAG}-macos-arm64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-arm64\` |
-          | **macOS (Intel)** | \`HelmX-${RELEASE_TAG}-macos-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-x64\` |
+          | **Linux (x64)** | \`HelmX-${RELEASE_TAG}-linux-x64.deb\` · \`HelmX-${RELEASE_TAG}-linux-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-linux-x64\` |
+          | **macOS (Apple Silicon)** | \`HelmX-${RELEASE_TAG}-macos-arm64.dmg\` · \`HelmX-${RELEASE_TAG}-macos-arm64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-arm64\` |
+          | **macOS (Intel)** | \`HelmX-${RELEASE_TAG}-macos-x64.dmg\` · \`HelmX-${RELEASE_TAG}-macos-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-x64\` |
 
           Checksums are available in \`SHA256SUMS.txt\`.
           EOF

@@ -36,14 +36,39 @@ chmod +x dist/HelmX
 if [[ -f core/sing-box ]]; then
   cp -f core/sing-box dist/core/sing-box
   chmod +x dist/core/sing-box
+  sb_arg=(--sing-box dist/core/sing-box)
 else
   echo "[WARNING] core/sing-box not found. Run ./setup-macos.sh to download it."
+  sb_arg=()
 fi
+
+version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+if [[ -n "${target}" ]]; then
+  if [[ "${target}" == x86_64-* ]]; then
+    arch_label="macos-x64"
+  else
+    arch_label="macos-arm64"
+  fi
+elif [[ "$(uname -m)" == "x86_64" ]]; then
+  arch_label="macos-x64"
+else
+  arch_label="macos-arm64"
+fi
+
+bash packaging/build-macos-dmg.sh \
+  --arch-label "${arch_label}" \
+  --version "${version}" \
+  --tag "v${version}" \
+  --binary dist/HelmX \
+  --out-dir dist \
+  --app-only-dir dist \
+  ${sb_arg[@]+"${sb_arg[@]}"}
 
 echo
 echo "[OK] macOS release output is ready:"
-ls -lh dist/HelmX
+ls -lh dist/HelmX "dist/HelmX-v${version}-${arch_label}.dmg"
 if [[ -f dist/core/sing-box ]]; then
   ls -lh dist/core/sing-box
 fi
-echo "Run with: sudo ./dist/HelmX"
+echo "Open dist/HelmX.app (or install from dist/HelmX-v${version}-${arch_label}.dmg)."
+echo "For CLI usage: sudo ./dist/HelmX"

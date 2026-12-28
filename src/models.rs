@@ -267,7 +267,133 @@ pub fn default_excluded_processes() -> Vec<String> {
     list
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_contents_dir(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    let ext = app_dir.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    Some(contents_dir.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_user_data_dir(
+    env_data_dir: Option<&str>,
+    sudo_user: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(user) = sudo_user
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "root")
+    {
+        return Some(
+            PathBuf::from("/Users")
+                .join(user)
+                .join("Library")
+                .join("Application Support")
+                .join("HelmX"),
+        );
+    }
+    let home_dir = home.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(
+        PathBuf::from(home_dir)
+            .join("Library")
+            .join("Application Support")
+            .join("HelmX"),
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_system_install(exe_path: &Path) -> bool {
+    exe_path.starts_with("/opt/helmx")
+        || exe_path.starts_with("/usr/lib/helmx")
+        || exe_path.starts_with("/usr/local/lib/helmx")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_user_data_dir(
+    env_data_dir: Option<&str>,
+    sudo_user: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(user) = sudo_user
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "root")
+    {
+        return Some(
+            PathBuf::from("/home")
+                .join(user)
+                .join(".local")
+                .join("share")
+                .join("helmx"),
+        );
+    }
+    if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(xdg).join("helmx"));
+    }
+    let home_dir = home.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(
+        PathBuf::from(home_dir)
+            .join(".local")
+            .join("share")
+            .join("helmx"),
+    )
+}
+
 pub fn app_base_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(exe) = std::env::current_exe()
+            && macos_app_contents_dir(&exe).is_some()
+        {
+            let env_data = std::env::var("HELMX_DATA_DIR").ok();
+            let sudo_user = std::env::var("SUDO_USER").ok();
+            let home = std::env::var("HOME").ok();
+            if let Some(data_dir) = macos_user_data_dir(
+                env_data.as_deref(),
+                sudo_user.as_deref(),
+                home.as_deref(),
+            ) {
+                return data_dir;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let env_data = std::env::var("HELMX_DATA_DIR").ok();
+        let is_installed = std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| is_linux_system_install(&exe));
+        if is_installed || env_data.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            let sudo_user = std::env::var("SUDO_USER").ok();
+            let xdg = std::env::var("XDG_DATA_HOME").ok();
+            let home = std::env::var("HOME").ok();
+            if let Some(data_dir) = linux_user_data_dir(
+                env_data.as_deref(),
+                sudo_user.as_deref(),
+                xdg.as_deref(),
+                home.as_deref(),
+            ) {
+                return data_dir;
+            }
+        }
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -284,14 +410,24 @@ pub fn runtime_config_path(base_dir: &Path) -> PathBuf {
 
 pub fn find_sing_box_binary(base_dir: &Path) -> Option<PathBuf> {
     let bin = sing_box_binary_name();
-    let candidates = [
+    let mut candidates = vec![
         base_dir.join("core").join(bin),
         base_dir.join(bin),
         PathBuf::from("core").join(bin),
         PathBuf::from(bin),
-        // Helpful when running `cargo run` from target/debug or target/release
-        base_dir.join("..").join("..").join("core").join(bin),
     ];
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(contents_dir) = macos_app_contents_dir(&exe)
+    {
+        candidates.push(contents_dir.join("Resources").join("core").join(bin));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        candidates.push(PathBuf::from("/opt/helmx/core").join(bin));
+    }
+    // Helpful when running `cargo run` from target/debug or target/release
+    candidates.push(base_dir.join("..").join("..").join("core").join(bin));
     if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
         return Some(found);
     }
@@ -371,6 +507,71 @@ mod tests {
         assert_eq!(
             settings.excluded_core_processes,
             vec!["sing-box.exe", "HelmX.exe", "HelmX"]
+        );
+    }
+
+    #[test]
+    fn detects_macos_app_bundle_contents_dir() {
+        let bundled = Path::new("/Applications/HelmX.app/Contents/MacOS/HelmX-bin");
+        assert_eq!(
+            macos_app_contents_dir(bundled),
+            Some(PathBuf::from("/Applications/HelmX.app/Contents"))
+        );
+
+        let standalone = Path::new("/usr/local/bin/HelmX");
+        assert_eq!(macos_app_contents_dir(standalone), None);
+    }
+
+    #[test]
+    fn resolves_macos_user_data_dir_priority() {
+        assert_eq!(
+            macos_user_data_dir(
+                Some("/custom/HelmX"),
+                Some("alice"),
+                Some("/var/root")
+            ),
+            Some(PathBuf::from("/custom/HelmX"))
+        );
+        assert_eq!(
+            macos_user_data_dir(None, Some("alice"), Some("/var/root")),
+            Some(PathBuf::from("/Users/alice/Library/Application Support/HelmX"))
+        );
+        assert_eq!(
+            macos_user_data_dir(None, Some("root"), Some("/var/root")),
+            Some(PathBuf::from("/var/root/Library/Application Support/HelmX"))
+        );
+    }
+
+    #[test]
+    fn detects_linux_system_install_and_user_data_dir() {
+        assert!(is_linux_system_install(Path::new("/opt/helmx/HelmX")));
+        assert!(!is_linux_system_install(Path::new("/home/alice/dist/HelmX")));
+
+        assert_eq!(
+            linux_user_data_dir(
+                Some("/custom/helmx"),
+                Some("alice"),
+                Some("/root/.local/share"),
+                Some("/root")
+            ),
+            Some(PathBuf::from("/custom/helmx"))
+        );
+        assert_eq!(
+            linux_user_data_dir(
+                None,
+                Some("alice"),
+                Some("/root/.local/share"),
+                Some("/root")
+            ),
+            Some(PathBuf::from("/home/alice/.local/share/helmx"))
+        );
+        assert_eq!(
+            linux_user_data_dir(None, None, Some("/home/bob/data"), Some("/home/bob")),
+            Some(PathBuf::from("/home/bob/data/helmx"))
+        );
+        assert_eq!(
+            linux_user_data_dir(None, Some("root"), None, Some("/root")),
+            Some(PathBuf::from("/root/.local/share/helmx"))
         );
     }
 }

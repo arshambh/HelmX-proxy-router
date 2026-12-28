@@ -530,6 +530,53 @@
       border-radius: 6px;
     }
 
+    /* Install guide */
+    .install-steps {
+      margin: 10px 0 0;
+      padding-inline-start: 20px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .install-steps strong { color: var(--text); }
+    .install-steps code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.18);
+      padding: 1px 6px;
+      border-radius: 5px;
+    }
+    .cmd-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(5, 10, 16, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      color: #d6f5e3;
+      overflow-x: auto;
+      white-space: nowrap;
+      direction: ltr;
+      text-align: left;
+      user-select: all;
+    }
+    .install-note {
+      margin-top: 10px;
+      font-size: 0.81rem;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .install-note code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+
     footer {
       margin-top: 40px;
       border-top: 1px solid var(--card-border);
@@ -571,6 +618,7 @@
       <nav class="nav-links">
         <a href="#features" data-i18n="nav_features">Features</a>
         <a href="#downloads" data-i18n="nav_downloads">Downloads</a>
+        <a href="#install" data-i18n="nav_install">Install</a>
         <a href="#quickstart" data-i18n="nav_quickstart">Quick Start</a>
         <a href="https://github.com/arshambh/HelmX-proxy-router" target="_blank" rel="noopener" data-i18n="nav_github">GitHub</a>
         <div class="lang-toggle" role="group" aria-label="Language switcher">
@@ -681,7 +729,8 @@
             </div>
             <p class="dl-meta" id="meta-linux-x64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-primary btn-sm" id="pkg-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" style="display:none">Installer (.deb)</a>
+              <a class="btn btn-secondary btn-sm" id="zip-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
               <a class="btn btn-secondary btn-sm" id="bin-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
@@ -693,7 +742,8 @@
             </div>
             <p class="dl-meta" id="meta-macos-arm64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-primary btn-sm" id="pkg-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" style="display:none">Installer (.dmg)</a>
+              <a class="btn btn-secondary btn-sm" id="zip-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
               <a class="btn btn-secondary btn-sm" id="bin-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
@@ -705,7 +755,8 @@
             </div>
             <p class="dl-meta" id="meta-macos-x64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-primary btn-sm" id="pkg-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" style="display:none">Installer (.dmg)</a>
+              <a class="btn btn-secondary btn-sm" id="zip-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
               <a class="btn btn-secondary btn-sm" id="bin-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
@@ -723,6 +774,60 @@
             </div>
           </div>
           <div class="notes-body" id="notes-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Installation Guide -->
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="inst_title">Installation guide</h2>
+          <p data-i18n="inst_sub">Step-by-step setup for Windows, macOS, and Linux.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="dl-top">
+              <h3>Windows (x64)</h3>
+              <span class="pill pill-green" data-i18n="inst_win_badge">Portable</span>
+            </div>
+            <ol class="install-steps">
+              <li data-i18n-html="inst_win_1">Download <code>HelmX-v&lt;ver&gt;-windows-x64.zip</code> from above.</li>
+              <li data-i18n-html="inst_win_2">Extract the zip to a permanent folder (e.g. <code>C:\Tools\HelmX\</code>).</li>
+              <li data-i18n-html="inst_win_3">Run <code>HelmX.exe</code> and approve the Administrator (UAC) prompt.</li>
+            </ol>
+            <p class="install-note" data-i18n-html="inst_win_note">Settings are saved in <code>config\rules.json</code> next to <code>HelmX.exe</code>. No .NET or WebView2 required.</p>
+          </div>
+
+          <div class="card">
+            <div class="dl-top">
+              <h3>macOS (Apple Silicon &amp; Intel)</h3>
+              <span class="pill pill-cyan">.dmg</span>
+            </div>
+            <ol class="install-steps">
+              <li data-i18n-html="inst_mac_1">Download <code>HelmX-v&lt;ver&gt;-macos-arm64.dmg</code> (M1–M4) or <code>macos-x64.dmg</code> (Intel).</li>
+              <li data-i18n-html="inst_mac_2">Open the <code>.dmg</code> and drag <strong>HelmX.app</strong> into <strong>Applications</strong>.</li>
+              <li data-i18n-html="inst_mac_3">If macOS blocks the first launch (unsigned app), run once in Terminal:</li>
+            </ol>
+            <div class="cmd-box">xattr -cr /Applications/HelmX.app</div>
+            <p class="install-note" data-i18n-html="inst_mac_note">Open <strong>HelmX</strong> and enter your password when prompted to create the <code>utun</code> interface. Config path: <code>~/Library/Application Support/HelmX/</code></p>
+          </div>
+
+          <div class="card">
+            <div class="dl-top">
+              <h3>Linux (Ubuntu / Debian)</h3>
+              <span class="pill pill-amber">.deb</span>
+            </div>
+            <ol class="install-steps">
+              <li data-i18n-html="inst_lin_1">Download <code>HelmX-v&lt;ver&gt;-linux-x64.deb</code> from above.</li>
+              <li data-i18n-html="inst_lin_2">Install it with <code>apt</code> to resolve dependencies automatically:</li>
+            </ol>
+            <div class="cmd-box">sudo apt install ./HelmX-v&lt;ver&gt;-linux-x64.deb</div>
+            <ol class="install-steps" start="3">
+              <li data-i18n-html="inst_lin_3">Launch <strong>HelmX</strong> from your app menu (uses <code>pkexec</code>) or run <code>helmx</code>.</li>
+            </ol>
+            <p class="install-note" data-i18n-html="inst_lin_note">Installed under <code>/opt/helmx/</code>. Config path: <code>~/.local/share/helmx/</code>. Uninstall with <code>sudo apt remove helmx</code>.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -778,6 +883,7 @@
           page_title: "HelmX — Rule-Based Traffic Router",
           nav_features: "Features",
           nav_downloads: "Downloads",
+          nav_install: "Install",
           nav_quickstart: "Quick Start",
           nav_github: "GitHub",
           hero_title: 'Steer every packet with <span class="grad-text">HelmX</span>',
@@ -800,6 +906,7 @@
           binary_only: "Binary only",
           asset_missing: "Asset not included in this release",
           bundle_label: (ext, size) => `Bundle (${ext}) · ${size}`,
+          installer_label: (ext, size) => `Installer (${ext}) · ${size}`,
           standalone_label: (size) => `Standalone · ${size}`,
           view_on_releases: "View on Releases",
           no_notes: "No release notes provided.",
@@ -821,6 +928,21 @@
           f6_desc: "Graceful <code>CTRL_BREAK_EVENT</code> / <code>SIGTERM</code> teardown, stale Wintun cleanup, Windows Job Object guard, private IP bypass, and pre-flight <code>sing-box check</code> validation.",
           dl_title: "Download latest release",
           dl_subtitle_default: "Automatically fetched from GitHub Releases.",
+          inst_title: "Installation guide",
+          inst_sub: "Step-by-step setup for Windows, macOS, and Linux.",
+          inst_win_badge: "Portable",
+          inst_win_1: "Download <code>HelmX-v&lt;ver&gt;-windows-x64.zip</code> from above.",
+          inst_win_2: "Extract the zip to a permanent folder (e.g. <code>C:\\Tools\\HelmX\\</code>).",
+          inst_win_3: "Run <code>HelmX.exe</code> and approve the Administrator (UAC) prompt.",
+          inst_win_note: "Settings are saved in <code>config\\rules.json</code> next to <code>HelmX.exe</code>. No .NET or WebView2 required.",
+          inst_mac_1: "Download <code>HelmX-v&lt;ver&gt;-macos-arm64.dmg</code> (M1–M4) or <code>macos-x64.dmg</code> (Intel).",
+          inst_mac_2: "Open the <code>.dmg</code> and drag <strong>HelmX.app</strong> into <strong>Applications</strong>.",
+          inst_mac_3: "If macOS blocks the first launch (unsigned app), run once in Terminal:",
+          inst_mac_note: "Open <strong>HelmX</strong> and enter your password when prompted to create the <code>utun</code> interface. Config path: <code>~/Library/Application Support/HelmX/</code>",
+          inst_lin_1: "Download <code>HelmX-v&lt;ver&gt;-linux-x64.deb</code> from above.",
+          inst_lin_2: "Install it with <code>apt</code> to resolve dependencies automatically:",
+          inst_lin_3: "Launch <strong>HelmX</strong> from your app menu (uses <code>pkexec</code>) or run <code>helmx</code>.",
+          inst_lin_note: "Installed under <code>/opt/helmx/</code>. Config path: <code>~/.local/share/helmx/</code>. Uninstall with <code>sudo apt remove helmx</code>.",
           qs_title: "Quick start",
           qs_sub: "Up and running in three steps.",
           s1_title: "Keep one TUN active",
@@ -844,6 +966,7 @@
           page_title: "HelmX — مسیریاب قانون‌محور ترافیک",
           nav_features: "قابلیت‌ها",
           nav_downloads: "دانلود",
+          nav_install: "نصب",
           nav_quickstart: "شروع سریع",
           nav_github: "گیت‌هاب",
           hero_title: 'کنترل دقیق هر بسته با <span class="grad-text">HelmX</span>',
@@ -866,6 +989,7 @@
           binary_only: "فقط فایل اجرایی",
           asset_missing: "فایل این سیستم‌عامل در این نسخه موجود نیست",
           bundle_label: (ext, size) => `بسته کامل (${ext}) · ${size}`,
+          installer_label: (ext, size) => `نصاب (${ext}) · ${size}`,
           standalone_label: (size) => `فایل تکی · ${size}`,
           view_on_releases: "مشاهده در Releases",
           no_notes: "توضیحاتی برای این نسخه ثبت نشده است.",
@@ -887,6 +1011,21 @@
           f6_desc: "توقف اصولی با <code>CTRL_BREAK_EVENT</code> / <code>SIGTERM</code>، پاک‌سازی آداپتورهای Wintun جامانده، Job Object ویندوز، دور زدن IP خصوصی و اعتبارسنجی <code>sing-box check</code>.",
           dl_title: "دانلود آخرین نسخه",
           dl_subtitle_default: "دریافت خودکار از GitHub Releases.",
+          inst_title: "راهنمای نصب",
+          inst_sub: "مراحل نصب روی Windows، macOS و Linux.",
+          inst_win_badge: "پرتابل",
+          inst_win_1: "فایل <code>HelmX-v&lt;ver&gt;-windows-x64.zip</code> را از بخش دانلود بالا بگیرید.",
+          inst_win_2: "فایل را در یک پوشه دائمی (مثلاً <code>C:\\Tools\\HelmX\\</code>) استخراج کنید.",
+          inst_win_3: "فایل <code>HelmX.exe</code> را اجرا کرده و پیام دسترسی Administrator (UAC) را تأیید کنید.",
+          inst_win_note: "تنظیمات در <code>config\\rules.json</code> کنار <code>HelmX.exe</code> ذخیره می‌شوند. بدون نیاز به .NET یا WebView2.",
+          inst_mac_1: "فایل <code>HelmX-v&lt;ver&gt;-macos-arm64.dmg</code> (M1–M4) یا <code>macos-x64.dmg</code> (Intel) را دانلود کنید.",
+          inst_mac_2: "فایل <code>.dmg</code> را باز کنید و <strong>HelmX.app</strong> را داخل <strong>Applications</strong> بکشید.",
+          inst_mac_3: "اگر macOS در اولین اجرا هشدار امنیتی داد (اپ بدون امضای اپل)، یک‌بار در Terminal اجرا کنید:",
+          inst_mac_note: "برنامه <strong>HelmX</strong> را باز کنید و برای ساخت رابط <code>utun</code> رمز مک را وارد نمایید. مسیر تنظیمات: <code>~/Library/Application Support/HelmX/</code>",
+          inst_lin_1: "فایل <code>HelmX-v&lt;ver&gt;-linux-x64.deb</code> را از بخش دانلود بالا بگیرید.",
+          inst_lin_2: "برای نصب خودکار وابستگی‌ها، با دستور <code>apt</code> نصب کنید:",
+          inst_lin_3: "برنامه <strong>HelmX</strong> را از منوی برنامه‌ها (با <code>pkexec</code>) یا دستور <code>helmx</code> اجرا کنید.",
+          inst_lin_note: "مسیر نصب: <code>/opt/helmx/</code>. مسیر تنظیمات: <code>~/.local/share/helmx/</code>. حذف: <code>sudo apt remove helmx</code>",
           qs_title: "شروع سریع",
           qs_sub: "در سه مرحله آماده استفاده است.",
           s1_title: "فقط یک TUN فعال باشد",
@@ -948,8 +1087,12 @@
 
         const btn = document.getElementById("primary-download");
         if (release && Array.isArray(release.assets)) {
-          const ext = osKey === "windows-x64" ? ".zip" : ".tar.gz";
-          const asset = release.assets.find(a => a.name.toLowerCase().endsWith(`-${osKey}${ext}`));
+          const fallbackExt = osKey === "windows-x64" ? ".zip" : ".tar.gz";
+          const pkgExt = osKey.startsWith("macos-") ? ".dmg" : osKey.startsWith("linux-") ? ".deb" : null;
+          const asset =
+            (pkgExt &&
+              release.assets.find(a => a.name.toLowerCase().endsWith(`-${osKey}${pkgExt}`))) ||
+            release.assets.find(a => a.name.toLowerCase().endsWith(`-${osKey}${fallbackExt}`));
           if (asset) {
             btn.href = asset.browser_download_url;
             btn.textContent = t().primary_dl_for(release.tag_name, t().os_labels[osKey]);
@@ -1027,13 +1170,16 @@
         subtitle.textContent = dict.showing_release(latest.tag_name, kindLabel, latest.assets.length);
 
         const map = [
-          { key: "windows-x64", zipExt: ".zip", binExt: ".exe" },
-          { key: "linux-x64", zipExt: ".tar.gz", binExt: "" },
-          { key: "macos-arm64", zipExt: ".tar.gz", binExt: "" },
-          { key: "macos-x64", zipExt: ".tar.gz", binExt: "" }
+          { key: "windows-x64", pkgExt: null, zipExt: ".zip", binExt: ".exe" },
+          { key: "linux-x64", pkgExt: ".deb", zipExt: ".tar.gz", binExt: "" },
+          { key: "macos-arm64", pkgExt: ".dmg", zipExt: ".tar.gz", binExt: "" },
+          { key: "macos-x64", pkgExt: ".dmg", zipExt: ".tar.gz", binExt: "" }
         ];
 
         for (const item of map) {
+          const pkgAsset = item.pkgExt
+            ? latest.assets.find(a => a.name.toLowerCase().endsWith(`-${item.key}${item.pkgExt}`))
+            : null;
           const zipAsset = latest.assets.find(a =>
             a.name.toLowerCase().endsWith(`-${item.key}${item.zipExt}`)
           );
@@ -1043,13 +1189,28 @@
             return lower.endsWith(`-${item.key}`);
           });
 
+          const pkgBtn = document.getElementById(`pkg-${item.key}`);
           const zipBtn = document.getElementById(`zip-${item.key}`);
           const binBtn = document.getElementById(`bin-${item.key}`);
           const meta = document.getElementById(`meta-${item.key}`);
 
+          if (pkgBtn) {
+            if (pkgAsset) {
+              pkgBtn.href = pkgAsset.browser_download_url;
+              pkgBtn.textContent = dict.installer_label(item.pkgExt, formatBytes(pkgAsset.size));
+              pkgBtn.style.display = "inline-flex";
+            } else {
+              pkgBtn.style.display = "none";
+            }
+          }
+
           if (zipAsset) {
             zipBtn.href = zipAsset.browser_download_url;
             zipBtn.textContent = dict.bundle_label(item.zipExt, formatBytes(zipAsset.size));
+            if (pkgBtn && pkgAsset) {
+              zipBtn.classList.remove("btn-primary");
+              zipBtn.classList.add("btn-secondary");
+            }
           } else {
             zipBtn.href = latest.html_url || RELEASES_URL;
             zipBtn.textContent = dict.view_on_releases;
@@ -1063,8 +1224,8 @@
             binBtn.style.display = "none";
           }
 
-          if (zipAsset || binAsset) {
-            meta.textContent = `${latest.tag_name} · ${zipAsset ? dict.includes_sb : dict.binary_only}`;
+          if (pkgAsset || zipAsset || binAsset) {
+            meta.textContent = `${latest.tag_name} · ${(pkgAsset || zipAsset) ? dict.includes_sb : dict.binary_only}`;
           } else {
             meta.textContent = dict.asset_missing;
           }
