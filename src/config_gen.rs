@@ -300,14 +300,17 @@ fn parse_proxy_dns_entry(raw: &str, proto: ProxyDnsProtocol, tag: &str) -> Resul
                 return Err(format!("Invalid DoH Proxy DNS server '{trimmed}'."));
             }
             let (server, server_port) = parse_host_and_optional_port(authority, 443, "DoH Proxy DNS")?;
-            Ok(json!({
-                "tag": tag,
-                "type": "https",
-                "server": server,
-                "server_port": server_port,
-                "path": path,
-                "detour": "proxy-out"
-            }))
+            let mut obj = Map::new();
+            obj.insert("tag".into(), json!(tag));
+            obj.insert("type".into(), json!("https"));
+            obj.insert("server".into(), json!(server));
+            obj.insert("server_port".into(), json!(server_port));
+            obj.insert("path".into(), json!(path));
+            obj.insert("detour".into(), json!("proxy-out"));
+            if server.parse::<IpAddr>().is_err() {
+                obj.insert("domain_resolver".into(), json!("direct-dns"));
+            }
+            Ok(Value::Object(obj))
         }
         ProxyDnsProtocol::Udp => {
             let cleaned = trimmed
@@ -315,13 +318,16 @@ fn parse_proxy_dns_entry(raw: &str, proto: ProxyDnsProtocol, tag: &str) -> Resul
                 .or_else(|| trimmed.strip_prefix("UDP://"))
                 .unwrap_or(trimmed);
             let (server, server_port) = parse_host_and_optional_port(cleaned, 53, "UDP Proxy DNS")?;
-            Ok(json!({
-                "tag": tag,
-                "type": "udp",
-                "server": server,
-                "server_port": server_port,
-                "detour": "proxy-out"
-            }))
+            let mut obj = Map::new();
+            obj.insert("tag".into(), json!(tag));
+            obj.insert("type".into(), json!("udp"));
+            obj.insert("server".into(), json!(server));
+            obj.insert("server_port".into(), json!(server_port));
+            obj.insert("detour".into(), json!("proxy-out"));
+            if server.parse::<IpAddr>().is_err() {
+                obj.insert("domain_resolver".into(), json!("direct-dns"));
+            }
+            Ok(Value::Object(obj))
         }
     }
 }
@@ -477,13 +483,19 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
             "tag": "proxy-out",
             "server": host,
             "server_port": settings.proxy_port,
-            "version": "5"
+            "version": "5",
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
         }),
         ProxyProtocol::Http => json!({
             "type": "http",
             "tag": "proxy-out",
             "server": host,
-            "server_port": settings.proxy_port
+            "server_port": settings.proxy_port,
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
         }),
     };
 
@@ -646,6 +658,15 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
     }
     dns_block.insert("final".into(), json!(dns_final));
     dns_block.insert("strategy".into(), json!("prefer_ipv4"));
+    dns_block.insert("timeout".into(), json!("5s"));
+    dns_block.insert("cache_capacity".into(), json!(4096));
+    dns_block.insert(
+        "optimistic".into(),
+        json!({
+            "enabled": true,
+            "timeout": "1h"
+        }),
+    );
 
     let config = json!({
         "log": {
@@ -668,7 +689,10 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         "outbounds": [
             {
                 "type": "direct",
-                "tag": "direct-out"
+                "tag": "direct-out",
+                "connect_timeout": "10s",
+                "tcp_keep_alive": "30s",
+                "tcp_keep_alive_interval": "10s"
             },
             proxy_outbound
         ],
@@ -988,10 +1012,12 @@ mod tests {
         assert_eq!(servers[0]["server_port"], 443);
         assert_eq!(servers[0]["path"], "/dns-query");
         assert_eq!(servers[0]["detour"], "proxy-out");
+        assert_eq!(servers[0]["domain_resolver"], "direct-dns");
         assert_eq!(servers[1]["tag"], "proxy-dns-2");
         assert_eq!(servers[1]["server"], "1.0.0.1");
         assert_eq!(servers[1]["server_port"], 8443);
         assert_eq!(servers[1]["path"], "/custom");
+        assert!(servers[1].get("domain_resolver").is_none());
         let dns_rules = val["dns"]["rules"].as_array().unwrap();
         assert_eq!(dns_rules[0]["action"], "evaluate");
         assert_eq!(dns_rules[0]["server"], "proxy-dns");
@@ -1007,5 +1033,26 @@ mod tests {
 
         settings.proxy_dns_server = "  ".into();
         assert!(generate_singbox_config(&settings).is_err());
+    }
+
+    #[test]
+    fn generated_config_includes_dns_and_outbound_resilience_defaults() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+
+        assert_eq!(val["dns"]["timeout"], "5s");
+        assert_eq!(val["dns"]["cache_capacity"], 4096);
+        assert_eq!(val["dns"]["optimistic"]["enabled"], true);
+        assert_eq!(val["dns"]["optimistic"]["timeout"], "1h");
+
+        for outbound in val["outbounds"].as_array().unwrap() {
+            assert_eq!(outbound["connect_timeout"], "10s");
+            assert_eq!(outbound["tcp_keep_alive"], "30s");
+            assert_eq!(outbound["tcp_keep_alive_interval"], "10s");
+        }
     }
 }
