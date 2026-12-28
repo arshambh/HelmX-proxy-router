@@ -30,7 +30,7 @@ mod imp {
     const TRAY_ICON_ID: u32 = 1;
     const CMD_OPEN: usize = 1001;
     const CMD_EXIT: usize = 1002;
-    const TRAY_CLASS_NAME: &str = "HelmxTrayHiddenWindow";
+    const TRAY_CLASS_NAME: &str = "HelmXTrayHiddenWindow";
 
     struct SharedTrayState {
         main_hwnd: AtomicIsize,
@@ -64,7 +64,7 @@ mod imp {
                 main_hwnd: AtomicIsize::new(main_hwnd),
                 tray_hwnd: AtomicIsize::new(0),
                 quit_requested: AtomicBool::new(false),
-                tooltip: Mutex::new("Helmx - Stopped".to_string()),
+                tooltip: Mutex::new("HelmX - Stopped".to_string()),
                 taskbar_created_msg,
             });
             let _ = SHARED_STATE.set(Arc::clone(&state));
@@ -244,7 +244,7 @@ mod imp {
             if menu.is_null() {
                 return;
             }
-            let open_label = to_wide("Open Helmx");
+            let open_label = to_wide("Open HelmX");
             let exit_label = to_wide("Exit");
 
             AppendMenuW(menu, MF_STRING, CMD_OPEN, open_label.as_ptr());
@@ -284,7 +284,7 @@ mod imp {
                     .tooltip
                     .lock()
                     .map(|g| g.clone())
-                    .unwrap_or_else(|_| "Helmx".to_string());
+                    .unwrap_or_else(|_| "HelmX".to_string());
                 unsafe {
                     add_tray_icon(hwnd, icon, &tip);
                 }
@@ -343,7 +343,7 @@ mod imp {
         unsafe {
             let hinst = GetModuleHandleW(null_mut());
             let class_name = to_wide(TRAY_CLASS_NAME);
-            let window_name = to_wide("Helmx Tray");
+            let window_name = to_wide("HelmX Tray");
 
             let wc = WNDCLASSW {
                 style: 0,
@@ -384,7 +384,7 @@ mod imp {
                 .tooltip
                 .lock()
                 .map(|g| g.clone())
-                .unwrap_or_else(|_| "Helmx - Stopped".to_string());
+                .unwrap_or_else(|_| "HelmX - Stopped".to_string());
             add_tray_icon(hwnd, hicon, &initial_tip);
 
             let mut msg: MSG = std::mem::zeroed();

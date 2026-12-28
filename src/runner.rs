@@ -62,7 +62,7 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// Parses a raw log line (from `sing-box` or Helmx's manager) into a clean `LogEntry`.
+/// Parses a raw log line (from `sing-box` or HelmX's manager) into a clean `LogEntry`.
 pub fn parse_log_entry(raw: &str) -> LogEntry {
     let clean = strip_ansi(raw).trim_end().to_string();
 
@@ -94,7 +94,7 @@ pub fn parse_log_entry(raw: &str) -> LogEntry {
         }
     }
 
-    // Internal Helmx manager lines
+    // Internal HelmX manager lines
     if let Some(rest) = clean.strip_prefix("[error]") {
         let message = rest.trim().to_string();
         return LogEntry {

@@ -16,7 +16,7 @@ pub const SING_BOX_REPO_API: &str =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateTarget {
-    Helmx,
+    HelmX,
     SingBox,
 }
 
@@ -44,7 +44,7 @@ pub enum UpdateEvent {
         version: String,
         path: PathBuf,
     },
-    HelmxReadyToRestart {
+    HelmXReadyToRestart {
         version: String,
     },
     Failed {
@@ -144,7 +144,7 @@ pub fn helmx_platform_suffixes() -> Result<&'static [&'static str], String> {
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Ok(&["-macos-x64.tar.gz", "-macos-x64"])
     } else {
-        Err("Unsupported OS/architecture for automatic Helmx updates.".to_string())
+        Err("Unsupported OS/architecture for automatic HelmX updates.".to_string())
     }
 }
 
@@ -186,7 +186,7 @@ fn build_agent(proxy_url: Option<&str>, timeout_secs: u64) -> Result<ureq::Agent
     let mut cfg = ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
-        .user_agent(format!("Helmx/{APP_VERSION}"));
+        .user_agent(format!("HelmX/{APP_VERSION}"));
     if let Some(url) = proxy_url {
         let proxy = ureq::Proxy::new(url).map_err(|e| format!("Invalid proxy URL '{url}': {e}"))?;
         cfg = cfg.proxy(Some(proxy));
@@ -584,13 +584,13 @@ pub fn spawn_helmx_update(
         let result = (|| -> Result<String, String> {
             let current_exe = std::env::current_exe()
                 .map_err(|e| format!("Failed to locate current executable: {e}"))?;
-            let bin_name = if cfg!(windows) { "helmx.exe" } else { "helmx" };
+            let bin_name = if cfg!(windows) { "HelmX.exe" } else { "HelmX" };
             let temp_dir = std::env::temp_dir().join("helmx-update");
             fs::create_dir_all(&temp_dir)
                 .map_err(|e| format!("Failed to create temp update folder: {e}"))?;
 
             let download_path = temp_dir.join(&asset_name);
-            let label = format!("Helmx v{version}");
+            let label = format!("HelmX v{version}");
             download_to_file(
                 &asset_url,
                 &download_path,
@@ -615,11 +615,11 @@ pub fn spawn_helmx_update(
 
         match result {
             Ok(version) => {
-                let _ = tx.send(UpdateEvent::HelmxReadyToRestart { version });
+                let _ = tx.send(UpdateEvent::HelmXReadyToRestart { version });
             }
             Err(error) => {
                 let _ = tx.send(UpdateEvent::Failed {
-                    target: UpdateTarget::Helmx,
+                    target: UpdateTarget::HelmX,
                     error,
                 });
             }
@@ -670,7 +670,7 @@ fn install_self_and_relaunch(current_exe: &Path, new_bin: &Path) -> Result<(), S
     let _ = fs::remove_file(new_bin);
     Command::new(current_exe)
         .spawn()
-        .map_err(|e| format!("Updated successfully, but failed to relaunch Helmx: {e}"))?;
+        .map_err(|e| format!("Updated successfully, but failed to relaunch HelmX: {e}"))?;
     Ok(())
 }
 

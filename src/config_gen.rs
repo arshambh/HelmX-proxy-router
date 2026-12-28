@@ -90,6 +90,98 @@ fn split_list_tokens(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// Returns `true` when a CIDR string is safe to place in `inbounds[].route_exclude_address`
+/// for a TUN inbound configured with `172.19.0.1/30`.
+/// Rejects `/0` catch-all prefixes and any IPv4 CIDR overlapping `172.19.0.0/30`.
+fn is_safe_route_exclude_cidr(cidr: &str) -> bool {
+    let Some((ip_part, prefix_part)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = ip_part.trim().parse::<IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_part.trim().parse::<u8>() else {
+        return false;
+    };
+    if prefix == 0 {
+        return false;
+    }
+
+    match ip {
+        IpAddr::V4(v4) => {
+            if prefix > 32 {
+                return false;
+            }
+            let min_prefix = prefix.min(30);
+            let mask = !0u32 << (32 - min_prefix);
+            let tun_net = u32::from(Ipv4Addr::new(172, 19, 0, 0));
+            (u32::from(v4) & mask) != (tun_net & mask)
+        }
+        IpAddr::V6(_) => prefix <= 128,
+    }
+}
+
+/// Parses explicit user-configured `route_exclude_address` entries (separated by Enter, `,`, or `;`).
+/// Supports single IPv4/IPv6, CIDR, IPv4 ranges (`start-end`), and trailing IPv4 wildcards (`10.*.*.*`).
+/// Rejects domain names/wildcards, `/0` catch-all prefixes, and CIDRs overlapping `172.19.0.0/30`.
+fn parse_route_exclude_addresses(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+
+    for token in split_list_tokens(raw) {
+        let host = token.trim();
+        let mut cidrs = Vec::new();
+
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let cidr = if ip.is_ipv4() {
+                format!("{ip}/32")
+            } else {
+                format!("{ip}/128")
+            };
+            cidrs.push(cidr);
+        } else if let Some((start, end)) = parse_ipv4_range(host) {
+            if u32::from(start) > u32::from(end) {
+                return Err(format!(
+                    "Route Exclude Addresses: IP range '{host}' must have start <= end."
+                ));
+            }
+            cidrs.extend(ipv4_range_to_cidrs(start, end));
+        } else if let Some(cidr) = parse_ipv4_wildcard(host).map_err(|e| {
+            format!("Route Exclude Addresses: {e}")
+        })? {
+            cidrs.push(cidr);
+        } else if let Some((ip_part, prefix_part)) = host.split_once('/') {
+            let ip: IpAddr = ip_part.trim().parse().map_err(|_| {
+                format!("Route Exclude Addresses: invalid IP/CIDR '{host}'.")
+            })?;
+            let prefix: u8 = prefix_part.trim().parse().map_err(|_| {
+                format!("Route Exclude Addresses: invalid CIDR prefix in '{host}'.")
+            })?;
+            let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+            if prefix > max_prefix {
+                return Err(format!(
+                    "Route Exclude Addresses: CIDR prefix /{prefix} exceeds maximum /{max_prefix} in '{host}'."
+                ));
+            }
+            cidrs.push(format!("{ip}/{prefix}"));
+        } else {
+            return Err(format!(
+                "Route Exclude Addresses: '{host}' is not a valid IP/CIDR. Domain names and domain wildcards (e.g. *.bki.ir) are not supported by OS-level route_exclude_address — add domains in Host & Port with action Direct instead."
+            ));
+        }
+
+        for cidr in cidrs {
+            if !is_safe_route_exclude_cidr(&cidr) {
+                return Err(format!(
+                    "Route Exclude Addresses: '{host}' ({cidr}) cannot be excluded because /0 catch-all prefixes and the TUN subnet (172.19.0.0/30) are reserved."
+                ));
+            }
+            out.push(cidr);
+        }
+    }
+
+    Ok(out)
+}
+
 /// Validates and compiles a single Proxifier-style `TrafficRule` into a sing-box route rule.
 pub fn validate_traffic_rule(rule: &TrafficRule) -> Result<(), String> {
     let label = if rule.name.trim().is_empty() {
@@ -555,8 +647,34 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
     }
 
     // Proxifier-style Host/Port/App/Protocol rules (evaluated top-to-bottom, higher priority than process list).
+    // Seed `tun-in.route_exclude_address` with explicit Settings entries first, then also mirror
+    // pure IP-level leading Direct rules (no apps, no ports, protocol=Any) so the OS bypasses TUN
+    // completely. Stop mirroring once any enabled Proxy/Block rule is encountered so top-to-bottom
+    // rule priority is preserved.
+    let mut route_exclude_addresses: BTreeSet<String> =
+        parse_route_exclude_addresses(&settings.route_exclude_addresses)?
+            .into_iter()
+            .collect();
+    let mut allow_route_exclude = true;
+
     for rule in settings.traffic_rules.iter().filter(|r| r.enabled) {
         let compiled = compile_traffic_rule(rule)?;
+
+        if allow_route_exclude {
+            if rule.action != RuleAction::Direct {
+                allow_route_exclude = false;
+            } else if split_list_tokens(&rule.applications).is_empty()
+                && split_list_tokens(&rule.target_ports).is_empty()
+                && rule.protocol == RuleProtocol::Any
+                && let Some(cidrs) = compiled.get("ip_cidr").and_then(Value::as_array)
+            {
+                for cidr in cidrs.iter().filter_map(Value::as_str) {
+                    if is_safe_route_exclude_cidr(cidr) {
+                        route_exclude_addresses.insert(cidr.to_string());
+                    }
+                }
+            }
+        }
 
         // Mirror domain matchers into dns.rules so Direct domains resolve through direct DNS
         // (with sequential fallback when multiple servers are listed) and Proxy domains use proxy-dns.
@@ -668,24 +786,29 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }),
     );
 
+    let mut tun_inbound = Map::new();
+    tun_inbound.insert("type".into(), json!("tun"));
+    tun_inbound.insert("tag".into(), json!("tun-in"));
+    tun_inbound.insert("interface_name".into(), json!(tun_name));
+    tun_inbound.insert("address".into(), json!(["172.19.0.1/30"]));
+    tun_inbound.insert("mtu".into(), json!(9000));
+    tun_inbound.insert("auto_route".into(), json!(true));
+    tun_inbound.insert("strict_route".into(), json!(true));
+    tun_inbound.insert("stack".into(), json!("mixed"));
+    if !route_exclude_addresses.is_empty() {
+        tun_inbound.insert(
+            "route_exclude_address".into(),
+            json!(route_exclude_addresses.into_iter().collect::<Vec<_>>()),
+        );
+    }
+
     let config = json!({
         "log": {
             "level": "info",
             "timestamp": true
         },
         "dns": Value::Object(dns_block),
-        "inbounds": [
-            {
-                "type": "tun",
-                "tag": "tun-in",
-                "interface_name": tun_name,
-                "address": ["172.19.0.1/30"],
-                "mtu": 9000,
-                "auto_route": true,
-                "strict_route": true,
-                "stack": "mixed"
-            }
-        ],
+        "inbounds": [Value::Object(tun_inbound)],
         "outbounds": [
             {
                 "type": "direct",
@@ -1054,5 +1177,185 @@ mod tests {
             assert_eq!(outbound["tcp_keep_alive"], "30s");
             assert_eq!(outbound["tcp_keep_alive_interval"], "10s");
         }
+    }
+
+    #[test]
+    fn pure_direct_traffic_rules_populate_route_exclude_address() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "LAN Direct".into(),
+            applications: String::new(),
+            target_hosts: "10.*.*.*; 164.215.57.47; *.bki.ir".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            val["inbounds"][0]["route_exclude_address"],
+            json!(["10.0.0.0/8", "164.215.57.47/32"])
+        );
+        // Domain matcher stays mirrored in route.rules & dns.rules.
+        let rules = val["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r.get("domain_suffix") == Some(&json!(["bki.ir"]))));
+    }
+
+    #[test]
+    fn restricted_direct_rules_do_not_populate_route_exclude_address() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "App only".into(),
+            applications: "app.exe".into(),
+            target_hosts: "10.0.0.0/8".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Port only".into(),
+            applications: String::new(),
+            target_hosts: "192.168.0.0/16".into(),
+            target_ports: "443".into(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "TCP only".into(),
+            applications: String::new(),
+            target_hosts: "8.8.8.8".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Tcp,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert!(val["inbounds"][0].get("route_exclude_address").is_none());
+    }
+
+    #[test]
+    fn earlier_proxy_or_block_rule_stops_route_exclude_address() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "First Direct".into(),
+            applications: String::new(),
+            target_hosts: "164.215.57.47".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Proxy Override".into(),
+            applications: String::new(),
+            target_hosts: "10.0.34.168".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Proxy,
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Later Direct".into(),
+            applications: String::new(),
+            target_hosts: "10.*.*.*".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            val["inbounds"][0]["route_exclude_address"],
+            json!(["164.215.57.47/32"])
+        );
+    }
+
+    #[test]
+    fn route_exclude_address_skips_catch_all_and_tun_subnet() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Broad Direct".into(),
+            applications: String::new(),
+            target_hosts: "0.0.0.0/0; ::/0; 172.16.0.0/12; 172.19.0.1/32; 172.19.0.2/32; 10.0.0.0/8".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            val["inbounds"][0]["route_exclude_address"],
+            json!(["10.0.0.0/8"])
+        );
+    }
+
+    #[test]
+    fn explicit_route_exclude_addresses_support_lists_ranges_wildcards_and_merge() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.route_exclude_addresses =
+            "192.168.*.*\n164.215.57.47; 172.20.0.0/16, 10.10.0.0-10.10.0.3".into();
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Rule Direct".into(),
+            applications: String::new(),
+            target_hosts: "10.0.34.168".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Direct,
+        });
+
+        let text = generate_singbox_config(&settings).unwrap();
+        let val: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            val["inbounds"][0]["route_exclude_address"],
+            json!([
+                "10.0.34.168/32",
+                "10.10.0.0/30",
+                "164.215.57.47/32",
+                "172.20.0.0/16",
+                "192.168.0.0/16"
+            ])
+        );
+    }
+
+    #[test]
+    fn explicit_route_exclude_addresses_reject_domains_and_reserved_cidrs() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+
+        settings.route_exclude_addresses = "*.bki.ir".into();
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("Domain names") && err.contains("Host & Port"));
+
+        settings.route_exclude_addresses = "10.*.1.*".into();
+        assert!(generate_singbox_config(&settings).is_err());
+
+        settings.route_exclude_addresses = "172.16.0.0/12".into();
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("172.19.0.0/30"));
+
+        settings.route_exclude_addresses = "0.0.0.0/0".into();
+        assert!(generate_singbox_config(&settings).is_err());
     }
 }

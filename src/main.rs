@@ -9,7 +9,7 @@ mod runner;
 mod tray;
 mod updater;
 
-use app::HelmxApp;
+use app::HelmXApp;
 use eframe::egui;
 
 fn load_app_icon() -> Option<egui::IconData> {
@@ -19,7 +19,7 @@ fn load_app_icon() -> Option<egui::IconData> {
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Helmx")
+        .with_title("HelmX")
         .with_inner_size([960.0, 640.0])
         .with_min_inner_size([760.0, 480.0]);
     if let Some(icon) = load_app_icon() {
@@ -32,8 +32,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Helmx",
+        "HelmX",
         options,
-        Box::new(|cc| Ok(Box::new(HelmxApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(HelmXApp::new(cc)))),
     )
 }

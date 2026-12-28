@@ -184,6 +184,7 @@ pub struct AppSettings {
     #[serde(default = "default_direct_dns_server")]
     pub direct_dns_server: String,
     pub bypass_private_ips: bool,
+    pub route_exclude_addresses: String,
     pub block_quic_on_http: bool,
     pub tun_interface_name: String,
     pub close_behavior: CloseBehavior,
@@ -205,6 +206,7 @@ impl Default for AppSettings {
             proxy_dns_server: default_proxy_dns_server(),
             direct_dns_server: default_direct_dns_server(),
             bypass_private_ips: true,
+            route_exclude_addresses: String::new(),
             block_quic_on_http: true,
             tun_interface_name: default_tun_interface_name().to_string(),
             close_behavior: CloseBehavior::Ask,
@@ -232,7 +234,7 @@ pub fn default_tun_interface_name() -> &'static str {
         // Linux interface names are limited to 15 bytes.
         "helmx0"
     } else {
-        "HelmxTun"
+        "HelmXTun"
     }
 }
 

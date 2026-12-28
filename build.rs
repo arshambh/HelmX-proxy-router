@@ -21,13 +21,13 @@ fn main() {
 
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/helmx.ico");
-            res.set("ProductName", "Helmx");
-            res.set("FileDescription", "Helmx - Rule-based proxy router");
-            res.set("InternalName", "helmx");
-            res.set("OriginalFilename", "helmx.exe");
+            res.set("ProductName", "HelmX");
+            res.set("FileDescription", "HelmX - Rule-based proxy router");
+            res.set("InternalName", "HelmX");
+            res.set("OriginalFilename", "HelmX.exe");
             res.set_manifest(&format!(
                 r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="{asm_version}" processorArchitecture="*" name="Helmx" type="win32"/>
+  <assemblyIdentity version="{asm_version}" processorArchitecture="*" name="HelmX" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

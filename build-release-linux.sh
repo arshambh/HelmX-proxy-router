@@ -8,19 +8,20 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ -f dist/helmx ]]; then
-  echo "Removing previous dist/helmx..."
-  rm -f dist/helmx
+rm -f dist/helmx
+if [[ -f dist/HelmX ]]; then
+  echo "Removing previous dist/HelmX..."
+  rm -f dist/HelmX
 fi
 
 echo "============================================="
-echo "Building Helmx for Linux (release)"
+echo "Building HelmX for Linux (release)"
 echo "============================================="
 cargo build --release
 
 mkdir -p dist/core
-cp -f target/release/helmx dist/helmx
-chmod +x dist/helmx
+cp -f target/release/HelmX dist/HelmX
+chmod +x dist/HelmX
 
 if [[ -f core/sing-box ]]; then
   cp -f core/sing-box dist/core/sing-box
@@ -31,8 +32,8 @@ fi
 
 echo
 echo "[OK] Linux release output is ready:"
-ls -lh dist/helmx
+ls -lh dist/HelmX
 if [[ -f dist/core/sing-box ]]; then
   ls -lh dist/core/sing-box
 fi
-echo "Run with: sudo ./dist/helmx"
+echo "Run with: sudo ./dist/HelmX"

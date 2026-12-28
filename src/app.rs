@@ -110,7 +110,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub struct HelmxApp {
+pub struct HelmXApp {
     base_dir: PathBuf,
     settings: AppSettings,
     runner: SingBoxRunner,
@@ -165,7 +165,7 @@ fn extract_win32_hwnd<T>(_handle: &T) -> isize {
     0
 }
 
-impl HelmxApp {
+impl HelmXApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let base_dir = app_base_dir();
         let settings = load_settings(&base_dir);
@@ -286,7 +286,7 @@ impl HelmxApp {
         self.active_download = Some(ActiveDownload {
             downloaded: 0,
             total: None,
-            status: format!("Preparing Helmx v{version} download..."),
+            status: format!("Preparing HelmX v{version} download..."),
         });
         self.update_rx = Some(spawn_helmx_update(
             version,
@@ -340,11 +340,11 @@ impl HelmxApp {
                         }
                     }
                 }
-                UpdateEvent::HelmxReadyToRestart { version } => {
+                UpdateEvent::HelmXReadyToRestart { version } => {
                     self.active_download = None;
                     self.update_rx = None;
                     self.status_message = Some((
-                        format!("Helmx v{version} downloaded. Restarting..."),
+                        format!("HelmX v{version} downloaded. Restarting..."),
                         false,
                     ));
                     self.force_exit = true;
@@ -483,7 +483,7 @@ impl HelmxApp {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let target_name = match target {
-                            UpdateTarget::Helmx => "Helmx",
+                            UpdateTarget::HelmX => "HelmX",
                             UpdateTarget::SingBox => "sing-box",
                         };
                         ui.colored_label(
@@ -495,7 +495,7 @@ impl HelmxApp {
                                 UpdateTarget::SingBox => {
                                     self.start_sing_box_download(ui.ctx().clone(), None, None);
                                 }
-                                UpdateTarget::Helmx => {
+                                UpdateTarget::HelmX => {
                                     if let Some((v, u, n)) = self.helmx_update_available() {
                                         self.start_helmx_update(ui.ctx().clone(), v, u, n);
                                     } else {
@@ -525,7 +525,7 @@ impl HelmxApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
                             egui::Color32::from_rgb(56, 189, 248),
-                            format!("Update available: Helmx v{APP_VERSION} -> v{ver}"),
+                            format!("Update available: HelmX v{APP_VERSION} -> v{ver}"),
                         );
                         if ui.small_button("Download & Install").clicked() {
                             self.start_helmx_update(ui.ctx().clone(), ver, url, name);
@@ -574,7 +574,7 @@ impl HelmxApp {
             ui.add_space(6.0);
             self.render_update_banner(ui);
             ui.horizontal(|ui| {
-                ui.heading("Helmx");
+                ui.heading("HelmX");
                 ui.label(
                     egui::RichText::new(format!("v{APP_VERSION}"))
                         .color(egui::Color32::GRAY)
@@ -1039,7 +1039,7 @@ impl HelmxApp {
             ui.heading("Versions & Updates");
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Helmx: v{APP_VERSION}"));
+                ui.label(format!("HelmX: v{APP_VERSION}"));
                 if let Some(check) = &self.last_check
                     && let Some(latest) = &check.helmx_latest
                 {
@@ -1112,7 +1112,7 @@ impl HelmxApp {
                 }
                 if let Some((ver, url, name)) = self.helmx_update_available()
                     && ui
-                        .add_enabled(!busy, egui::Button::new(format!("Update Helmx to v{ver}")))
+                        .add_enabled(!busy, egui::Button::new(format!("Update HelmX to v{ver}")))
                         .clicked()
                 {
                     self.start_helmx_update(ui.ctx().clone(), ver, url, name);
@@ -1255,6 +1255,30 @@ impl HelmxApp {
             {
                 changed = true;
             }
+            ui.add_space(4.0);
+            ui.label("Route Exclude Addresses (separate by Enter, ',' or ';'):");
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut self.settings.route_exclude_addresses)
+                        .hint_text("e.g. 10.*.*.*\n192.168.0.0/16; 164.215.57.47\n10.0.0.0-10.255.255.255")
+                        .desired_rows(3)
+                        .desired_width(300.0),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "OS-level TUN bypass (merged with leading pure IP-level Direct Host & Port rules). Supports IPv4/IPv6, CIDR, IPv4 ranges, and trailing IPv4 wildcards (10.*.*.*). Domain names/wildcards are NOT supported here — add them in Host & Port (Direct).",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
             if ui
                 .checkbox(
                     &mut self.settings.block_quic_on_http,
@@ -1536,7 +1560,7 @@ impl HelmxApp {
     }
 }
 
-impl HelmxApp {
+impl HelmXApp {
     fn open_new_traffic_rule(&mut self) {
         self.draft_rule = TrafficRule::default();
         self.draft_rule_error = None;
@@ -1834,13 +1858,13 @@ impl HelmxApp {
         if !self.show_close_dialog {
             return;
         }
-        egui::Window::new("Close Helmx")
+        egui::Window::new("Close HelmX")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label("Do you want to minimize Helmx to the Windows System Tray or exit completely?");
+                ui.label("Do you want to minimize HelmX to the Windows System Tray or exit completely?");
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.remember_close_choice, "Remember my choice");
                 ui.add_space(10.0);
@@ -1873,7 +1897,7 @@ impl HelmxApp {
     }
 }
 
-impl eframe::App for HelmxApp {
+impl eframe::App for HelmXApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.tray.set_main_hwnd(extract_win32_hwnd(frame));
         self.runner.poll();
@@ -1902,9 +1926,9 @@ impl eframe::App for HelmxApp {
         self.poll_updates(ui.ctx());
 
         let tray_tip = match self.runner.state() {
-            EngineState::Running { pid, .. } => format!("Helmx - Running (PID {pid})"),
-            EngineState::Stopped => "Helmx - Stopped".to_string(),
-            EngineState::Error(_) => "Helmx - Error".to_string(),
+            EngineState::Running { pid, .. } => format!("HelmX - Running (PID {pid})"),
+            EngineState::Stopped => "HelmX - Stopped".to_string(),
+            EngineState::Error(_) => "HelmX - Error".to_string(),
         };
         if tray_tip != self.last_tray_tip {
             self.tray.set_tooltip(&tray_tip);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Helmx — Rule-Based Traffic Router</title>
+  <title>HelmX — Rule-Based Traffic Router</title>
   <meta name="description" content="Lightweight Rust desktop app for rule-based traffic routing (process, host, IP, port, protocol) powered by sing-box TUN." />
   <link rel="icon" type="image/png" href="helmx.png" />
   <style>
@@ -354,12 +354,92 @@
     }
     .notes-body {
       color: #c8d5e3;
-      font-size: 0.92rem;
-      white-space: pre-wrap;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      max-height: 300px;
+      font-size: 0.94rem;
+      max-height: 460px;
       overflow-y: auto;
-      line-height: 1.55;
+      line-height: 1.65;
+    }
+    .notes-body h1,
+    .notes-body h2,
+    .notes-body h3,
+    .notes-body h4 {
+      color: var(--text);
+      margin: 16px 0 8px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .notes-body h1 { font-size: 1.25rem; }
+    .notes-body h2 {
+      font-size: 1.08rem;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .notes-body h3 { font-size: 0.98rem; color: var(--cyan); }
+    .notes-body p { margin: 6px 0 10px; }
+    .notes-body ul,
+    .notes-body ol {
+      margin: 6px 0 12px 22px;
+      display: grid;
+      gap: 4px;
+    }
+    .notes-body li { color: #d6e1ec; }
+    .notes-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84em;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(96, 130, 158, 0.2);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--cyan);
+    }
+    .notes-body pre {
+      background: rgba(8, 12, 18, 0.8);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      margin: 10px 0 12px;
+    }
+    .notes-body pre code {
+      background: none;
+      border: none;
+      padding: 0;
+      color: #d8e4f0;
+      font-size: 0.84rem;
+    }
+    .notes-body a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+    .notes-body a:hover { text-decoration: underline; }
+    .notes-body hr {
+      border: none;
+      border-top: 1px solid var(--card-border);
+      margin: 14px 0;
+    }
+    .notes-body strong { color: var(--text); }
+    .notes-body .md-table-wrap {
+      overflow-x: auto;
+      margin: 10px 0 14px;
+    }
+    .notes-body table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    .notes-body th,
+    .notes-body td {
+      text-align: left;
+      padding: 8px 12px;
+      border: 1px solid var(--card-border);
+    }
+    .notes-body th {
+      background: rgba(56, 189, 248, 0.09);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .notes-body tr:nth-child(even) td {
+      background: rgba(255, 255, 255, 0.02);
     }
 
     /* Steps */
@@ -430,8 +510,8 @@
   <header>
     <div class="container nav">
       <a href="#" class="brand">
-        <img src="helmx.png" alt="Helmx logo" />
-        <span>Helmx</span>
+        <img src="helmx.png" alt="HelmX logo" />
+        <span>HelmX</span>
       </a>
       <nav class="nav-links">
         <a href="#features">Features</a>
@@ -447,7 +527,7 @@
     <section class="hero">
       <div class="container">
         <div class="hero-icon-wrap">
-          <img class="hero-icon" src="helmx.png" alt="Helmx App Icon" />
+          <img class="hero-icon" src="helmx.png" alt="HelmX App Icon" />
         </div>
         <div>
           <span class="badge-row" id="version-badge">
@@ -455,7 +535,7 @@
             <span id="version-text">Checking latest release...</span>
           </span>
         </div>
-        <h1>Steer every packet with <span class="grad-text">Helmx</span></h1>
+        <h1>Steer every packet with <span class="grad-text">HelmX</span></h1>
         <p class="hero-sub">
           Lightweight, native <strong>Rust</strong> desktop app for rule-based traffic routing —
           route by <strong>process, domain, IP range, wildcard, port, or protocol</strong>
@@ -498,7 +578,7 @@
           <div class="card">
             <div class="icon-box">⚡</div>
             <h3>Auto-Updates &amp; Core Setup</h3>
-            <p>Checks for new <strong>Helmx</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.</p>
+            <p>Checks for new <strong>HelmX</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.</p>
           </div>
           <div class="card">
             <div class="icon-box">📋</div>
@@ -604,7 +684,7 @@
           <div class="card">
             <span class="step-num">2</span>
             <h3>Enter Proxy IP &amp; Port</h3>
-            <p>Launch Helmx with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. Helmx remembers it automatically.</p>
+            <p>Launch HelmX with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. HelmX remembers it automatically.</p>
           </div>
           <div class="card">
             <span class="step-num">3</span>
@@ -618,7 +698,7 @@
 
   <footer>
     <div class="container foot-inner">
-      <div>Helmx — Built with Rust, egui &amp; sing-box</div>
+      <div>HelmX — Built with Rust, egui &amp; sing-box</div>
       <div class="foot-links">
         <a href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">Repository</a>
         <a href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Releases</a>
@@ -759,10 +839,10 @@
           const notesTitle = document.getElementById("notes-title");
           const notesPill = document.getElementById("notes-type-pill");
           const notesBody = document.getElementById("notes-body");
-          notesTitle.textContent = latest.name || `Helmx ${latest.tag_name}`;
+          notesTitle.textContent = latest.name || `HelmX ${latest.tag_name}`;
           notesPill.textContent = isPre ? "Pre-release" : "Stable";
           notesPill.className = `pill ${isPre ? "pill-amber" : "pill-green"}`;
-          notesBody.textContent = (latest.body || "No release notes provided.").trim();
+          notesBody.innerHTML = renderMarkdown((latest.body || "No release notes provided.").trim());
           notesBox.style.display = "block";
         } catch (err) {
           badgeText.textContent = "GitHub Releases";
@@ -771,6 +851,148 @@
             el.textContent = "Open GitHub Releases to download";
           });
         }
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function renderInlineMarkdown(text) {
+        // Protect inline code spans first so markers inside backticks aren't parsed.
+        const codeSpans = [];
+        let s = escapeHtml(text).replace(/`([^`]+)`/g, (_, code) => {
+          const idx = codeSpans.push(`<code>${code}</code>`) - 1;
+          return `\u0000CODE${idx}\u0000`;
+        });
+        // Markdown links [label](https://...)
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
+          `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        );
+        // Bare URLs (avoid touching already-built href="...")
+        s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, (_, prefix, url) =>
+          `${prefix}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`
+        );
+        // Bold & italic
+        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+        // Restore inline code spans
+        s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSpans[Number(i)]);
+        return s;
+      }
+
+      function splitTableRow(line) {
+        return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+      }
+
+      function isTableSeparator(line) {
+        const trimmed = line.trim();
+        return /^\|?[\s:-]+\|[\s|:-]*\|?$/.test(trimmed) && trimmed.includes("-");
+      }
+
+      function renderMarkdown(md) {
+        const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+        const out = [];
+        let i = 0;
+
+        while (i < lines.length) {
+          const line = lines[i];
+          const trimmed = line.trim();
+
+          if (!trimmed) {
+            i++;
+            continue;
+          }
+
+          // Fenced code block
+          if (trimmed.startsWith("```")) {
+            const buf = [];
+            i++;
+            while (i < lines.length && !lines[i].trim().startsWith("```")) {
+              buf.push(escapeHtml(lines[i]));
+              i++;
+            }
+            if (i < lines.length) i++;
+            out.push(`<pre><code>${buf.join("\n")}</code></pre>`);
+            continue;
+          }
+
+          // Horizontal rule
+          if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+            out.push("<hr />");
+            i++;
+            continue;
+          }
+
+          // Headings
+          const headingMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+          if (headingMatch) {
+            const lvl = headingMatch[1].length;
+            out.push(`<h${lvl}>${renderInlineMarkdown(headingMatch[2])}</h${lvl}>`);
+            i++;
+            continue;
+          }
+
+          // GFM table
+          if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+            const headers = splitTableRow(line);
+            i += 2;
+            const rows = [];
+            while (i < lines.length && lines[i].trim().includes("|")) {
+              rows.push(splitTableRow(lines[i]));
+              i++;
+            }
+            const thead = `<thead><tr>${headers.map(h => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+            const tbody = `<tbody>${rows.map(r => `<tr>${headers.map((_, ci) => `<td>${renderInlineMarkdown(r[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+            out.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
+            continue;
+          }
+
+          // Unordered list
+          if (/^[-*+]\s+/.test(trimmed)) {
+            const items = [];
+            while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+              items.push(`<li>${renderInlineMarkdown(lines[i].trim().replace(/^[-*+]\s+/, ""))}</li>`);
+              i++;
+            }
+            out.push(`<ul>${items.join("")}</ul>`);
+            continue;
+          }
+
+          // Ordered list
+          if (/^\d+\.\s+/.test(trimmed)) {
+            const items = [];
+            while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+              items.push(`<li>${renderInlineMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+              i++;
+            }
+            out.push(`<ol>${items.join("")}</ol>`);
+            continue;
+          }
+
+          // Paragraph (group consecutive plain lines)
+          const para = [];
+          while (
+            i < lines.length &&
+            lines[i].trim() &&
+            !lines[i].trim().startsWith("```") &&
+            !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+            !/^[-*+]\s+/.test(lines[i].trim()) &&
+            !/^\d+\.\s+/.test(lines[i].trim()) &&
+            !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+            !(lines[i].trim().includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+          ) {
+            para.push(renderInlineMarkdown(lines[i].trim()));
+            i++;
+          }
+          out.push(`<p>${para.join("<br />")}</p>`);
+        }
+
+        return out.join("\n");
       }
 
       loadLatestRelease();

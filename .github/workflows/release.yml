@@ -87,7 +87,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             targets: x86_64-pc-windows-msvc
             extra_target: ""
-            bin_name: helmx.exe
+            bin_name: HelmX.exe
             sb_os: windows
             sb_arch: amd64
             sb_ext: zip
@@ -96,7 +96,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             targets: x86_64-unknown-linux-gnu
             extra_target: ""
-            bin_name: helmx
+            bin_name: HelmX
             sb_os: linux
             sb_arch: amd64
             sb_ext: tar.gz
@@ -105,7 +105,7 @@ jobs:
             target: aarch64-apple-darwin
             targets: aarch64-apple-darwin, x86_64-apple-darwin
             extra_target: x86_64-apple-darwin
-            bin_name: helmx
+            bin_name: HelmX
             sb_os: darwin
             sb_arch: arm64
             sb_ext: tar.gz
@@ -177,12 +177,12 @@ jobs:
           BUNDLE_SING_BOX: ${{ inputs.bundle_sing_box }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $baseName = "helmx-$env:RELEASE_TAG-$env:MAT_NAME"
+          $baseName = "HelmX-$env:RELEASE_TAG-$env:MAT_NAME"
           $pkgDir = "release-out\$baseName"
           New-Item -ItemType Directory -Force -Path $pkgDir, "release-out\artifacts" | Out-Null
 
-          $builtExe = "target\$env:TARGET\release\helmx.exe"
-          Copy-Item $builtExe (Join-Path $pkgDir "helmx.exe") -Force
+          $builtExe = "target\$env:TARGET\release\HelmX.exe"
+          Copy-Item $builtExe (Join-Path $pkgDir "HelmX.exe") -Force
           Copy-Item $builtExe "release-out\artifacts\$baseName.exe" -Force
           Copy-Item "README.md" (Join-Path $pkgDir "README.md") -Force
 
@@ -233,13 +233,13 @@ jobs:
             local target="$2"
             local sb_os="$3"
             local sb_arch="$4"
-            local base_name="helmx-${RELEASE_TAG}-${mat_name}"
+            local base_name="HelmX-${RELEASE_TAG}-${mat_name}"
             local pkg_dir="release-out/${base_name}"
             mkdir -p "${pkg_dir}" "release-out/artifacts"
 
-            local built_bin="target/${target}/release/helmx"
+            local built_bin="target/${target}/release/HelmX"
             chmod +x "${built_bin}"
-            cp "${built_bin}" "${pkg_dir}/helmx"
+            cp "${built_bin}" "${pkg_dir}/HelmX"
             cp "${built_bin}" "release-out/artifacts/${base_name}"
             cp "README.md" "${pkg_dir}/README.md"
 
@@ -273,7 +273,7 @@ jobs:
       - name: Upload platform artifact
         uses: actions/upload-artifact@v4
         with:
-          name: helmx-${{ needs.prepare.outputs.tag }}-${{ matrix.name }}
+          name: HelmX-${{ needs.prepare.outputs.tag }}-${{ matrix.name }}
           path: release-out/artifacts/*
           if-no-files-found: error
 
@@ -313,19 +313,19 @@ jobs:
           case "${RELEASE_TYPE}" in
             stable)
               type_label="Stable"
-              title="Helmx ${RELEASE_TAG}"
+              title="HelmX ${RELEASE_TAG}"
               ;;
             prerelease)
               type_label="Pre-release"
-              title="Helmx ${RELEASE_TAG} (Pre-release)"
+              title="HelmX ${RELEASE_TAG} (Pre-release)"
               ;;
             draft)
               type_label="Draft"
-              title="Helmx ${RELEASE_TAG} (Draft)"
+              title="HelmX ${RELEASE_TAG} (Draft)"
               ;;
             *)
               type_label="${RELEASE_TYPE}"
-              title="Helmx ${RELEASE_TAG}"
+              title="HelmX ${RELEASE_TAG}"
               ;;
           esac
 
@@ -358,10 +358,10 @@ jobs:
           ## Downloads
           | Platform | Archive | Standalone Binary |
           |---|---|---|
-          | **Windows (x64)** | \`helmx-${RELEASE_TAG}-windows-x64.zip\` | \`helmx-${RELEASE_TAG}-windows-x64.exe\` |
-          | **Linux (x64)** | \`helmx-${RELEASE_TAG}-linux-x64.tar.gz\` | \`helmx-${RELEASE_TAG}-linux-x64\` |
-          | **macOS (Apple Silicon)** | \`helmx-${RELEASE_TAG}-macos-arm64.tar.gz\` | \`helmx-${RELEASE_TAG}-macos-arm64\` |
-          | **macOS (Intel)** | \`helmx-${RELEASE_TAG}-macos-x64.tar.gz\` | \`helmx-${RELEASE_TAG}-macos-x64\` |
+          | **Windows (x64)** | \`HelmX-${RELEASE_TAG}-windows-x64.zip\` | \`HelmX-${RELEASE_TAG}-windows-x64.exe\` |
+          | **Linux (x64)** | \`HelmX-${RELEASE_TAG}-linux-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-linux-x64\` |
+          | **macOS (Apple Silicon)** | \`HelmX-${RELEASE_TAG}-macos-arm64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-arm64\` |
+          | **macOS (Intel)** | \`HelmX-${RELEASE_TAG}-macos-x64.tar.gz\` | \`HelmX-${RELEASE_TAG}-macos-x64\` |
 
           Checksums are available in \`SHA256SUMS.txt\`.
           EOF

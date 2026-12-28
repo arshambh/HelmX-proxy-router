@@ -5,7 +5,7 @@ cd /d "%~dp0"
 set "SING_BOX_VER=1.14.11"
 
 echo =============================================
-echo Helmx Windows Prerequisites Setup
+echo HelmX Windows Prerequisites Setup
 echo =============================================
 echo.
 

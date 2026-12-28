@@ -10,27 +10,28 @@ fi
 
 target="${1:-}"
 
-if [[ -f dist/helmx ]]; then
-  echo "Removing previous dist/helmx..."
-  rm -f dist/helmx
+rm -f dist/helmx
+if [[ -f dist/HelmX ]]; then
+  echo "Removing previous dist/HelmX..."
+  rm -f dist/HelmX
 fi
 
 echo "============================================="
-echo "Building Helmx for macOS (release)"
+echo "Building HelmX for macOS (release)"
 echo "============================================="
 if [[ -n "${target}" ]]; then
   echo "Target: ${target}"
   rustup target add "${target}"
   cargo build --release --target "${target}"
-  built_bin="target/${target}/release/helmx"
+  built_bin="target/${target}/release/HelmX"
 else
   cargo build --release
-  built_bin="target/release/helmx"
+  built_bin="target/release/HelmX"
 fi
 
 mkdir -p dist/core
-cp -f "${built_bin}" dist/helmx
-chmod +x dist/helmx
+cp -f "${built_bin}" dist/HelmX
+chmod +x dist/HelmX
 
 if [[ -f core/sing-box ]]; then
   cp -f core/sing-box dist/core/sing-box
@@ -41,8 +42,8 @@ fi
 
 echo
 echo "[OK] macOS release output is ready:"
-ls -lh dist/helmx
+ls -lh dist/HelmX
 if [[ -f dist/core/sing-box ]]; then
   ls -lh dist/core/sing-box
 fi
-echo "Run with: sudo ./dist/helmx"
+echo "Run with: sudo ./dist/HelmX"

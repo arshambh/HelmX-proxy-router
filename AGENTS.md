@@ -1,21 +1,21 @@
-# Helmx — Project Guidelines & Architecture (`AGENTS.md`)
+# HelmX — Project Guidelines & Architecture (`AGENTS.md`)
 
 ## 1. Project Overview & Stack
-- **Name:** `Helmx` (binary: `helmx.exe` / `helmx`, directory: `D:\VsProject-2\Helmx`, repo: `https://github.com/arshambh/helmx-proxy-router`, site: `https://arshambh.github.io/helmx-proxy-router/`)
+- **Name:** `HelmX` (binary: `HelmX.exe` / `helmx`, directory: `D:\VsProject-2\HelmX`, repo: `https://github.com/arshambh/helmx-proxy-router`, site: `https://arshambh.github.io/helmx-proxy-router/`)
 - **Language & Edition:** Rust (`edition = "2024"`, cross-platform: Windows `x86_64`, Linux `x86_64`, macOS `arm64`/`x86_64`)
 - **UI Framework:** `eframe` / `egui` (`0.38.1`) — English-only, native desktop, no WebView2 or .NET runtime required
 - **Core Engine:** `sing-box` (`v1.14.11`, located in `core/sing-box[.exe]`, on `PATH`, or auto-downloaded on startup when missing)
 - **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd` (`0.18.0`), `raw-window-handle` (`0.6.2`), `ureq` (`3.6.1`, `native-tls`, `socks-proxy`, `json`, `gzip`), `zip` (`9.10.1`, `deflate-flate2`), `tar` (`0.4.47`), `flate2` (`1.1.11`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`)
-- **Goal:** Lightweight cross-platform rule-based proxy router creating a `sing-box` TUN interface (`HelmxTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routing traffic to a user-configured upstream proxy (SOCKS5 or HTTP; **no hardcoded default IP/port** — saved in `config/rules.json` and validated before start).
+- **Goal:** Lightweight cross-platform rule-based proxy router creating a `sing-box` TUN interface (`HelmXTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routing traffic to a user-configured upstream proxy (SOCKS5 or HTTP; **no hardcoded default IP/port** — saved in `config/rules.json` and validated before start).
 
 ## 2. Folder Structure
 ```text
-Helmx/
+HelmX/
   Cargo.toml                 # Package metadata ("helmx"), target-gated deps & release profile
   build.rs                   # Embeds Windows icon, version info (from CARGO_PKG_VERSION) & UAC manifest
-  build-release-windows.bat  # Removes old dist\helmx.exe, builds release, copies to dist\, waits for Enter
-  build-release-linux.sh     # Removes old dist/helmx, builds release, copies to dist/
-  build-release-macos.sh     # Removes old dist/helmx, builds release (optional target arg), copies to dist/
+  build-release-windows.bat  # Removes old dist\HelmX.exe, builds release, copies to dist\, waits for Enter
+  build-release-linux.sh     # Removes old dist/HelmX, builds release, copies to dist/
+  build-release-macos.sh     # Removes old dist/HelmX, builds release (optional target arg), copies to dist/
   setup-windows.bat          # Flat goto-based setup (Rust, MSVC, sing-box); waits for Enter
   setup-linux.sh             # Linux prerequisites installer (apt GUI deps, Rust, sing-box)
   setup-macos.sh             # macOS prerequisites installer (Xcode CLT, Rust, sing-box)
@@ -39,7 +39,7 @@ Helmx/
     updater.rs               # Semver checks (NativeTls), OS/arch sing-box auto-download, progress & self-update
     app.rs                   # egui UI (Process Rules, Host & Port, Running Processes, Settings, Logs)
   core/                      # Unversioned sing-box[.exe] + libcronet.dll (gitignored)
-  dist/                      # Portable release output: helmx[.exe] + core/ (gitignored)
+  dist/                      # Portable release output: HelmX[.exe] + core/ (gitignored)
   config/                    # Runtime JSON files: rules.json, singbox-runtime.json (gitignored)
 ```
 
@@ -50,12 +50,12 @@ Helmx/
 - **Safe child teardown & Wintun delay:**
   - On **Windows**, assign every spawned `sing-box.exe` to `ChildJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and spawn with `CREATE_NO_WINDOW` (`0x0800_0000`) and `NO_COLOR=1`.
   - On **Linux/macOS**, send `SIGTERM`, wait up to `2s`, then fall back to `SIGKILL`.
-  - When restarting an active `sing-box` instance, sleep **`600ms`** after stopping so Windows Wintun releases `HelmxTun` before the new process creates it.
-- **Loop prevention (critical):** Always keep `sing-box[.exe]`, current executable (`helmx[.exe]`), and configured upstream VPN executables (`arman-vpn*`, `aether*`) routed to `direct-out` *before* traffic and process rules. Keep `ip_is_private: true` → `direct-out` enabled by default.
+  - When restarting an active `sing-box` instance, sleep **`600ms`** after stopping so Windows Wintun releases `HelmXTun` before the new process creates it.
+- **Loop prevention (critical):** Always keep `sing-box[.exe]`, current executable (`HelmX[.exe]`), and configured upstream VPN executables (`arman-vpn*`, `aether*`) routed to `direct-out` *before* traffic and process rules. Keep `ip_is_private: true` → `direct-out` enabled by default.
 - **Never run two TUN adapters together:** Users must disable TUN and System Proxy inside their upstream VPN client (e.g. Arman VPN).
 - **Release UAC manifest & icon:** `build.rs` uses `winresource` (under `#[cfg(windows)]`) to embed `assets/helmx.ico`, dynamic version info from `CARGO_PKG_VERSION`, and `requireAdministrator` for `release` builds (`asInvoker` for `debug`).
 - **System tray & startup visibility:** Main window **must** open visibly first. Obtain the Win32 `HWND` directly via `raw_window_handle::HasWindowHandle` on `CreationContext`/`Frame` (never call `EnumWindows` + `GetWindowTextW` across threads, which deadlocks against the tray thread). On close (`X`), check `settings.close_behavior` (`Ask` / `MinimizeToTray` / `Exit`); `Ask` shows a modal dialog with `Remember my choice`. `tray.rs` runs a dedicated Win32 thread with non-blocking `WM_UPDATE_TIP` tooltip updates and handles `TaskbarCreated`. Non-Windows builds use a clean stub (`TrayController::is_supported() == false`).
-- **Delayed startup update check:** Do **not** run `detect_sing_box_version` or spawn update checks in `HelmxApp::new`. Render frame 1 first, then after ~`300ms` trigger background `sing-box` auto-download (if missing) or update check (if `auto_check_updates` is enabled). Render update banners, progress bar (with percentage and byte counts), and errors at the **very top** of `header_panel`.
+- **Delayed startup update check:** Do **not** run `detect_sing_box_version` or spawn update checks in `HelmXApp::new`. Render frame 1 first, then after ~`300ms` trigger background `sing-box` auto-download (if missing) or update check (if `auto_check_updates` is enabled). Render update banners, progress bar (with percentage and byte counts), and errors at the **very top** of `header_panel`.
 - **Logs hygiene:** Always set `NO_COLOR=1` and run `strip_ansi()` on `sing-box` output. Parse into structured `LogEntry` (`timestamp`, `level`, `message`, `clean_line`) with buffer cap `2000`, level filters (`ERROR` / `WARN` / `INFO` / `DEBUG`) with counters, search filter, clipboard copy, and `.log`/`.txt` export.
 
 ## 4. `sing-box` v1.12–1.14+ Config Conventions
@@ -71,6 +71,7 @@ Helmx/
   - Split multi-item inputs on `;`, `,`, `\n`, `\r` (`Any` / `*` treated as match-all).
   - `Target Hosts`: exact domain → `domain`, `*.suffix` / `.suffix` / `*suffix` → `domain_suffix`, `*keyword*` → `domain_keyword`, IP → `ip_cidr` (`/32` or `/128`), CIDR → `ip_cidr`, IPv4 range (`a.b.c.d-e.f.g.h`) → minimal CIDRs, trailing IPv4 wildcard (`10.*.*.*`, `192.168.*.*`, `172.16.5.*`) → CIDR. Reject non-trailing IPv4 wildcards like `10.*.1.*`.
   - `Target Ports`: single ports → `port`, ranges (`start-end`) → `port_range` (`start:end`).
+  - **OS-level `route_exclude_address`:** Configure explicit entries in **Settings & Exclusions** (`route_exclude_addresses`, Enter/`,`/`;`-separated IPv4/IPv6, CIDR, IPv4 ranges, trailing IPv4 wildcards; rejects domains, `/0`, and `172.19.0.0/30` overlap) and merge with `ip_cidr` entries from leading enabled `Direct` `traffic_rules` that have no `applications`, no `target_ports`, and `protocol == RuleProtocol::Any` into `inbounds[0].route_exclude_address` (auto-mirroring silently skips `/0` and `172.19.0.0/30` overlap, and stops once any enabled `Proxy` or `Block` rule is encountered so top-to-bottom priority is preserved).
 - **DNS conventions (`sing-box 1.14.11`):**
   - **Proxy DNS (`proxy-dns`):** supports both **DoH** (`type: "https"`, default port `443`, default path `"/dns-query"`, `detour: "proxy-out"`) and **UDP** (`type: "udp"`, default port `53`, `detour: "proxy-out"`), with custom multi-server lists (`proxy_dns_server`, default `"1.1.1.1"`).
   - **Direct DNS (`direct-dns`):** supports custom multi-server lists (`direct_dns_server`, default `"8.8.8.8"`, optional `:port`).
@@ -86,9 +87,9 @@ Helmx/
 - **`winresource 0.1.34`:** Embeds icon, version metadata, and UAC manifest in a single `.res` file.
 - **UI input conventions:**
   - Keep `Process Rules` manual add box as a **single-line input** (`TextEdit::singleline`), supporting `,` / `;` splitting.
-  - Use **multi-line `textarea`** (`TextEdit::multiline`) for `Host & Port` rule fields (`Applications`, `Target Hosts`, `Target Ports`), `Proxy DNS servers`, and `Direct DNS servers`.
+  - Use **multi-line `textarea`** (`TextEdit::multiline`) for `Host & Port` rule fields (`Applications`, `Target Hosts`, `Target Ports`), `Proxy DNS servers`, `Direct DNS servers`, and `Route Exclude Addresses`.
   - Truncate long table values with `truncate_middle` + full monospace hover tooltip, and always wrap error/warning labels (`.wrap()`) so text is never clipped.
-- **Cross-platform discipline:** Gate all Win32/Unix APIs with `#[cfg(windows)]` / `#[cfg(unix)]`. Never hardcode `.exe` extensions or `HelmxTun` outside `models.rs` helpers (`sing_box_binary_name()`, `default_tun_interface_name()`, `default_excluded_processes()`). On macOS, TUN interface names must match `utun[0-9]*`.
+- **Cross-platform discipline:** Gate all Win32/Unix APIs with `#[cfg(windows)]` / `#[cfg(unix)]`. Never hardcode `.exe` extensions or `HelmXTun` outside `models.rs` helpers (`sing_box_binary_name()`, `default_tun_interface_name()`, `default_excluded_processes()`). On macOS, TUN interface names must match `utun[0-9]*`.
 - **Windows batch scripts:** Avoid unescaped `)` inside `if/else (...)` blocks (use flat `goto` labels) and use `set /p "_=Press Enter to close..."` so scripts close only on Enter. Keep `.bat` files `CRLF` ASCII and `.sh` files `LF` UTF-8 without BOM.
 
 ## 6. Build, CI & Verification
@@ -102,7 +103,7 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 ```powershell
 .\core\sing-box.exe check -c .\dist\config\singbox-runtime.json
 ```
-Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **16 tests**).
+Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **26 tests**).
 
 - **GitHub Actions (`.github/workflows/release.yml`):**
   - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, `sing_box_version`, `bundle_sing_box`, and `create_release`.

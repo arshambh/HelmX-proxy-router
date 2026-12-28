@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 SING_BOX_VER="1.14.11"
 
 echo "============================================="
-echo "Helmx macOS Prerequisites Setup"
+echo "HelmX macOS Prerequisites Setup"
 echo "============================================="
 echo
 

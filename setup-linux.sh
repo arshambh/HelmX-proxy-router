@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 SING_BOX_VER="1.14.11"
 
 echo "============================================="
-echo "Helmx Linux Prerequisites Setup"
+echo "HelmX Linux Prerequisites Setup"
 echo "============================================="
 echo
 

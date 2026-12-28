@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Rule-based cross-platform proxy router (process, IP, port, protocol) powered by sing-box TUN"
 
+[[bin]]
+name = "HelmX"
+path = "src/main.rs"
+
 [dependencies]
 eframe = "0.38.1"
 egui = "0.38.1"
