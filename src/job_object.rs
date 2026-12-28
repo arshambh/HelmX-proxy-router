@@ -6,10 +6,16 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
     use std::ptr::null_mut;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
+        SetConsoleCtrlHandler,
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -95,9 +101,43 @@ mod imp {
         }
     }
 
-    pub fn graceful_stop_child(child: &mut Child) {
+    /// Sends `CTRL_BREAK_EVENT` to `sing-box`'s hidden process group so Go runs
+    /// `instance.Close()` and cleanly removes the Wintun adapter (exit code 0).
+    /// Returns `true` if the process exited gracefully, `false` if killed forcefully.
+    pub fn graceful_stop_child(child: &mut Child) -> bool {
+        let pid = child.id();
+        let attached = unsafe {
+            if AttachConsole(pid) != 0 {
+                SetConsoleCtrlHandler(None, 1);
+                let _ = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+                true
+            } else {
+                false
+            }
+        };
+
+        if attached {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut exited = false;
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    exited = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            unsafe {
+                let _ = FreeConsole();
+                SetConsoleCtrlHandler(None, 0);
+            }
+            if exited {
+                return true;
+            }
+        }
+
         let _ = child.kill();
         let _ = child.wait();
+        false
     }
 }
 
@@ -124,7 +164,7 @@ mod imp {
         unsafe { libc::geteuid() == 0 }
     }
 
-    pub fn graceful_stop_child(child: &mut Child) {
+    pub fn graceful_stop_child(child: &mut Child) -> bool {
         let pid = child.id() as libc::pid_t;
         unsafe {
             libc::kill(pid, libc::SIGTERM);
@@ -132,12 +172,13 @@ mod imp {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
+                return true;
             }
             thread::sleep(Duration::from_millis(50));
         }
         let _ = child.kill();
         let _ = child.wait();
+        false
     }
 }
 
@@ -161,14 +202,15 @@ mod imp {
         false
     }
 
-    pub fn graceful_stop_child(child: &mut Child) {
+    pub fn graceful_stop_child(child: &mut Child) -> bool {
         let _ = child.kill();
         let _ = child.wait();
+        false
     }
 }
 
 pub use imp::{ChildJobObject, is_elevated};
 
-pub fn graceful_stop_child(child: &mut Child) {
-    imp::graceful_stop_child(child);
+pub fn graceful_stop_child(child: &mut Child) -> bool {
+    imp::graceful_stop_child(child)
 }

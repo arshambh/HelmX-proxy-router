@@ -573,6 +573,7 @@ impl HelmXApp {
         egui::Panel::top("header_panel").show(ui, |ui| {
             ui.add_space(6.0);
             self.render_update_banner(ui);
+            let mut engine_error: Option<String> = None;
             ui.horizontal(|ui| {
                 ui.heading("HelmX");
                 ui.label(
@@ -593,10 +594,15 @@ impl HelmXApp {
                         ui.colored_label(egui::Color32::GRAY, "● Stopped");
                     }
                     EngineState::Error(err) => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(240, 98, 98),
-                            format!("● Error: {err}"),
-                        );
+                        engine_error = Some(err.clone());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("● Error")
+                                    .color(egui::Color32::from_rgb(240, 98, 98)),
+                            )
+                            .sense(egui::Sense::hover()),
+                        )
+                        .on_hover_text(err);
                     }
                 }
 
@@ -616,7 +622,13 @@ impl HelmXApp {
                                     self.status_message =
                                         Some(("Config applied and restarted.".to_string(), false));
                                 }
-                                Err(e) => self.status_message = Some((e, true)),
+                                Err(_) => {
+                                    self.status_message = Some((
+                                        "Failed to apply config. See error details above."
+                                            .to_string(),
+                                        true,
+                                    ));
+                                }
                             }
                         }
                     } else if ui.button("Start TUN").clicked()
@@ -628,11 +640,51 @@ impl HelmXApp {
                                 self.status_message =
                                     Some(("TUN started successfully.".to_string(), false));
                             }
-                            Err(e) => self.status_message = Some((e, true)),
+                            Err(_) => {
+                                self.status_message = Some((
+                                    "Failed to start TUN. See error details above.".to_string(),
+                                    true,
+                                ));
+                            }
                         }
                     }
                 });
             });
+
+            if let Some(err) = engine_error {
+                ui.add_space(4.0);
+                let mut dismiss = false;
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(46, 20, 22))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(240, 98, 98)))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(err.as_str())
+                                    .color(egui::Color32::from_rgb(252, 165, 165))
+                                    .small(),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Copy Error").clicked() {
+                                ui.ctx().copy_text(err.clone());
+                                self.status_message =
+                                    Some(("Error copied to clipboard.".to_string(), false));
+                            }
+                            if ui.small_button("Dismiss").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+                if dismiss {
+                    self.runner.clear_error();
+                }
+            }
 
             if !self.elevated {
                 ui.add_space(4.0);
@@ -758,26 +810,24 @@ impl HelmXApp {
 
     fn render_footer(&self, ui: &mut egui::Ui) {
         egui::Panel::bottom("footer_panel").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let tip = if let Some((msg, is_err)) = &self.status_message {
-                    (
-                        msg.as_str(),
-                        if *is_err {
-                            egui::Color32::from_rgb(240, 98, 98)
-                        } else {
-                            egui::Color32::from_rgb(130, 210, 150)
-                        },
-                    )
-                } else {
-                    let msg = if TrayController::is_supported() {
-                        "Tip: Clicking X asks whether to minimize to System Tray or exit (configurable in Settings)."
+            let tip = if let Some((msg, is_err)) = &self.status_message {
+                (
+                    msg.as_str(),
+                    if *is_err {
+                        egui::Color32::from_rgb(240, 98, 98)
                     } else {
-                        "Tip: Add rules by process name or full path, then click Start TUN."
-                    };
-                    (msg, egui::Color32::GRAY)
+                        egui::Color32::from_rgb(130, 210, 150)
+                    },
+                )
+            } else {
+                let msg = if TrayController::is_supported() {
+                    "Tip: Clicking X asks whether to minimize to System Tray or exit (configurable in Settings)."
+                } else {
+                    "Tip: Add rules by process name or full path, then click Start TUN."
                 };
-                ui.colored_label(tip.1, tip.0);
-            });
+                (msg, egui::Color32::GRAY)
+            };
+            ui.add(egui::Label::new(egui::RichText::new(tip.0).color(tip.1)).wrap());
         });
     }
 

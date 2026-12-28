@@ -47,10 +47,10 @@ HelmX/
 - **Decouple UI from core config generation:** Keep `config_gen.rs` pure and unit-tested. Never build `sing-box` JSON directly inside `app.rs`.
 - **Always require explicit proxy IP & port:** `AppSettings::default()` uses `proxy_host = ""` and `proxy_port = 0`. Validate both before `Start TUN`, `Apply & Restart`, and `Check Config`. Persist changes immediately to `config/rules.json` via atomic `.tmp` + `fs::rename`.
 - **Always validate before starting TUN:** `SingBoxRunner::start` must run `sing-box check -c config/singbox-runtime.json` and abort cleanly on failure before spawning `sing-box run`.
-- **Safe child teardown & Wintun delay:**
-  - On **Windows**, assign every spawned `sing-box.exe` to `ChildJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and spawn with `CREATE_NO_WINDOW` (`0x0800_0000`) and `NO_COLOR=1`.
+- **Safe child teardown & Wintun cleanup:**
+  - On **Windows**, assign every spawned `sing-box.exe` to `ChildJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), spawn with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` (`0x0800_0000 | 0x0000_0200`), `NO_COLOR=1`, and **explicit `stdin(Stdio::null())`** (prevents `ERROR_INVALID_HANDLE` / `os error 6` after `AttachConsole` + `FreeConsole` invalidates inherited stdin), and stop gracefully via `AttachConsole` + `CTRL_BREAK_EVENT` (wait up to `3s`, fallback to `kill()`). Before spawning, remove any **disconnected** ghost `SWD\Wintun\{GUID}` adapter whose registry `Connection\Name` matches `tun_interface_name` via `pnputil /remove-device`.
   - On **Linux/macOS**, send `SIGTERM`, wait up to `2s`, then fall back to `SIGKILL`.
-  - When restarting an active `sing-box` instance, sleep **`600ms`** after stopping so Windows Wintun releases `HelmXTun` before the new process creates it.
+  - When restarting an active `sing-box` instance, sleep `350ms` after a graceful stop (or `1200ms` after a force-kill) so Windows Wintun finishes releasing `HelmXTun`.
 - **Loop prevention (critical):** Always keep `sing-box[.exe]`, current executable (`HelmX[.exe]`), and configured upstream VPN executables (`arman-vpn*`, `aether*`) routed to `direct-out` *before* traffic and process rules. Keep `ip_is_private: true` → `direct-out` enabled by default.
 - **Never run two TUN adapters together:** Users must disable TUN and System Proxy inside their upstream VPN client (e.g. Arman VPN).
 - **Release UAC manifest & icon:** `build.rs` uses `winresource` (under `#[cfg(windows)]`) to embed `assets/helmx.ico`, dynamic version info from `CARGO_PKG_VERSION`, and `requireAdministrator` for `release` builds (`asInvoker` for `debug`).
@@ -103,7 +103,7 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 ```powershell
 .\core\sing-box.exe check -c .\dist\config\singbox-runtime.json
 ```
-Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **26 tests**).
+Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **27 tests**).
 
 - **GitHub Actions (`.github/workflows/release.yml`):**
   - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, `sing_box_version`, `bundle_sing_box`, and `create_release`.

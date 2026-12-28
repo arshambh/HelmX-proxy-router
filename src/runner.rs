@@ -145,12 +145,108 @@ pub fn parse_log_entry(raw: &str) -> LogEntry {
 
 fn configure_background_command(cmd: &mut Command) {
     cmd.env("NO_COLOR", "1");
+    // Prevent ERROR_INVALID_HANDLE (os error 6) when spawning from a GUI process
+    // or after AttachConsole/FreeConsole invalidates inherited stdin.
+    cmd.stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+}
+
+/// On Windows, if a previous `sing-box` exited abruptly, a disconnected `SWD\Wintun\{GUID}`
+/// ghost device can keep the TUN interface name reserved and trigger
+/// `create adapter: Cannot create a file when that file already exists. | open existing adapter: Element not found.`
+/// This removes ONLY disconnected Wintun devices whose registered Connection Name matches `tun_name`.
+#[cfg(windows)]
+fn cleanup_stale_wintun_adapters(tun_name: &str, logs: &Arc<Mutex<VecDeque<LogEntry>>>) {
+    let target = tun_name.trim();
+    if target.is_empty() {
+        return;
+    }
+
+    let mut pnp = Command::new("pnputil");
+    pnp.args(["/enum-devices", "/disconnected", "/class", "Net"]);
+    configure_background_command(&mut pnp);
+    let Ok(output) = pnp.output() else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+
+    for instance_id in extract_disconnected_wintun_ids(&text) {
+        let Some(guid) = instance_id.rsplit('\\').next() else {
+            continue;
+        };
+        let reg_key = format!(
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Network\{{4D36E972-E325-11CE-BFC1-08002BE10318}}\{guid}\Connection"
+        );
+        let mut reg = Command::new("reg");
+        reg.args(["query", &reg_key, "/v", "Name"]);
+        configure_background_command(&mut reg);
+        let Ok(reg_out) = reg.output() else {
+            continue;
+        };
+        let reg_text = String::from_utf8_lossy(&reg_out.stdout);
+        let Some(name) = parse_reg_sz_value(&reg_text, "Name") else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case(target) {
+            continue;
+        }
+
+        let mut rm = Command::new("pnputil");
+        rm.args(["/remove-device", &instance_id]);
+        configure_background_command(&mut rm);
+        if let Ok(rm_out) = rm.output() {
+            if rm_out.status.success() {
+                SingBoxRunner::push_log(
+                    logs,
+                    format!("[manager] Removed stale disconnected Wintun adapter '{name}' ({guid})."),
+                );
+            } else {
+                SingBoxRunner::push_log(
+                    logs,
+                    format!("[warn] Failed to remove stale Wintun adapter '{name}' ({guid})."),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn cleanup_stale_wintun_adapters(_tun_name: &str, _logs: &Arc<Mutex<VecDeque<LogEntry>>>) {}
+
+fn extract_disconnected_wintun_ids(pnputil_output: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in pnputil_output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Instance ID:") {
+            let id = rest.trim();
+            if id.to_ascii_uppercase().starts_with("SWD\\WINTUN\\") {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+fn parse_reg_sz_value(reg_output: &str, value_name: &str) -> Option<String> {
+    for line in reg_output.lines() {
+        let trimmed = line.trim();
+        if let Some(after_name) = trimmed.strip_prefix(value_name) {
+            let after_ws = after_name.trim_start();
+            if let Some(rest) = after_ws.strip_prefix("REG_SZ") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +297,12 @@ impl SingBoxRunner {
     pub fn clear_logs(&self) {
         if let Ok(mut q) = self.logs.lock() {
             q.clear();
+        }
+    }
+
+    pub fn clear_error(&mut self) {
+        if matches!(self.state, EngineState::Error(_)) {
+            self.state = EngineState::Stopped;
         }
     }
 
@@ -272,11 +374,15 @@ impl SingBoxRunner {
 
     pub fn start(&mut self, base_dir: &Path, settings: &AppSettings) -> Result<(), String> {
         let had_running = self.child.is_some();
-        self.stop();
+        let stopped_gracefully = self.stop_internal();
         if had_running {
-            // Give the OS (especially Windows Wintun) time to fully release the TUN adapter.
-            thread::sleep(Duration::from_millis(600));
+            // Give the OS (especially Windows Wintun) time to finish releasing the TUN adapter.
+            let delay_ms = if stopped_gracefully { 350 } else { 1200 };
+            thread::sleep(Duration::from_millis(delay_ms));
         }
+
+        // Remove any disconnected ghost Wintun adapter holding the configured interface name.
+        cleanup_stale_wintun_adapters(&settings.tun_interface_name, &self.logs);
 
         let bin = sing_box_binary_name();
         let core_path = find_sing_box_binary(base_dir).ok_or_else(|| {
@@ -329,6 +435,7 @@ impl SingBoxRunner {
         run_cmd
             .args(["run", "-c"])
             .arg(&cfg_path)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         configure_background_command(&mut run_cmd);
@@ -373,15 +480,28 @@ impl SingBoxRunner {
     }
 
     pub fn stop(&mut self) {
+        let _ = self.stop_internal();
+    }
+
+    fn stop_internal(&mut self) -> bool {
+        let mut graceful = true;
         if let Some(mut child) = self.child.take() {
             Self::push_log(&self.logs, "[manager] Stopping sing-box...".to_string());
-            graceful_stop_child(&mut child);
-            Self::push_log(&self.logs, "[manager] sing-box stopped.".to_string());
+            graceful = graceful_stop_child(&mut child);
+            if graceful {
+                Self::push_log(&self.logs, "[manager] sing-box stopped cleanly.".to_string());
+            } else {
+                Self::push_log(
+                    &self.logs,
+                    "[warn] sing-box did not exit gracefully and was force-stopped.".to_string(),
+                );
+            }
         }
         self.active_settings = None;
         if matches!(self.state, EngineState::Running { .. }) {
             self.state = EngineState::Stopped;
         }
+        graceful
     }
 }
 
@@ -422,5 +542,25 @@ mod tests {
         let e3 = parse_log_entry("[warn] something degraded");
         assert_eq!(e3.level, LogLevel::Warn);
         assert_eq!(e3.message, "something degraded");
+    }
+
+    #[test]
+    fn extract_disconnected_wintun_ids_and_reg_name() {
+        let sample = "\
+Instance ID:                SWD\\Wintun\\{59347B8D-8151-9F0A-F724-EE765A04BC36}\n\
+Device Description:         sing-tun Tunnel\n\
+Status:                     Disconnected\n\
+Instance ID:                PCI\\VEN_8086&DEV_15F3\\0000\n\
+";
+        assert_eq!(
+            extract_disconnected_wintun_ids(sample),
+            vec!["SWD\\Wintun\\{59347B8D-8151-9F0A-F724-EE765A04BC36}".to_string()]
+        );
+
+        let reg = "\
+HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\{59347B8D-8151-9F0A-F724-EE765A04BC36}\\Connection\n\
+    Name    REG_SZ    HelmXTun\n\
+";
+        assert_eq!(parse_reg_sz_value(reg, "Name").as_deref(), Some("HelmXTun"));
     }
 }

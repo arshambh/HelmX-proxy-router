@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -654,6 +654,9 @@ fn install_self_and_relaunch(current_exe: &Path, new_bin: &Path) -> Result<(), S
 
     Command::new("cmd")
         .args(["/C", &script_path.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|e| format!("Failed to launch Windows updater: {e}"))?;
