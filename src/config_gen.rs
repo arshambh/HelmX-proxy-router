@@ -638,7 +638,7 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         }));
     }
 
-    // Loop prevention: upstream VPN client (e.g. Arman VPN) & core always go direct.
+    // Loop prevention: core & user-configured upstream proxy/VPN executables always go direct.
     if !excluded.is_empty() {
         route_rules.push(json!({
             "process_name": excluded.into_iter().collect::<Vec<_>>(),

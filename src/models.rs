@@ -239,23 +239,7 @@ pub fn default_tun_interface_name() -> &'static str {
 }
 
 pub fn default_excluded_processes() -> Vec<String> {
-    let mut list = if cfg!(windows) {
-        vec![
-            "arman-vpn.exe".to_string(),
-            "arman-vpn-core.exe".to_string(),
-            "arman-vpn-tun.exe".to_string(),
-            "aether.exe".to_string(),
-            "sing-box.exe".to_string(),
-        ]
-    } else {
-        vec![
-            "arman-vpn".to_string(),
-            "arman-vpn-core".to_string(),
-            "arman-vpn-tun".to_string(),
-            "aether".to_string(),
-            "sing-box".to_string(),
-        ]
-    };
+    let mut list = vec![sing_box_binary_name().to_string()];
     if let Ok(exe) = std::env::current_exe()
         && let Some(file_name) = exe.file_name().and_then(|s| s.to_str())
     {

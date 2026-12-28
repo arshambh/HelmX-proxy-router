@@ -29,7 +29,7 @@ A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** 
 - **Clean path display:** Long executable paths are middle-truncated (`…`) so action buttons stay visible, with full-path monospace tooltips on hover.
 - **Upstream proxy flexibility:** Supports **SOCKS5** and **HTTP** upstream proxies on any `host:port`, with optional UDP/443 (QUIC) rejection when using HTTP proxies. No default IP or port is pre-filled — enter your proxy address on first launch and `HelmX` saves and reloads it automatically from `config/rules.json`.
 - **DNS control:** Choose between **Proxy DNS** (**DoH** over TCP — recommended for proxies without UDP support — or **UDP**) and **Direct DNS**. Both **Proxy DNS servers** and **Direct DNS servers** support multi-line lists (separated by Enter, `,`, or `;`) with custom IPs, `:port`, full DoH URLs (e.g. `https://dns.google/dns-query`), and sequential `evaluate`/`match_response` fallback. Domain matchers in `Host & Port` rules are automatically mirrored into `dns.rules`.
-- **Loop prevention:** Automatically routes `sing-box.exe`, `HelmX.exe`, configured upstream VPN executables (including **Arman VPN**), and private/LAN IP ranges (`ip_is_private: true`) directly.
+- **Loop prevention:** Automatically routes `sing-box.exe`, `HelmX.exe`, any user-configured upstream proxy/VPN executables, and private/LAN IP ranges (`ip_is_private: true`) directly.
 - **Crash-safe teardown:** On **Windows**, attaches `sing-box` to a **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so closing or crashing `HelmX` immediately terminates `sing-box`. On **Linux/macOS**, sends `SIGTERM` on stop/exit for clean TUN teardown (falling back to `SIGKILL` after 2s).
 - **Built-in updates & auto-download for `sing-box`:**
   - Checks GitHub Releases for newer **`HelmX`** and **`sing-box`** versions on startup (configurable in **Settings & Exclusions**).
@@ -95,26 +95,26 @@ dist/
 
 ---
 
-## Quick Start with Arman VPN
+## Quick Start
 
-1. **In Arman VPN:**
+1. **In your upstream proxy / VPN client:**
    - **Turn OFF TUN mode.**
    - Leave **System Proxy** cleared/off.
-   - Keep Arman VPN connected so `arman-vpn-core.exe` serves SOCKS5 on **`127.0.0.1:10810`**.
+   - Keep the client connected so a local **SOCKS5** or **HTTP** proxy port is listening (for example `127.0.0.1:10808` or `127.0.0.1:10809`).
 2. **Launch HelmX:**
-   - Run `dist\HelmX.exe` and approve the Administrator (UAC) prompt.
+   - Open **HelmX** and approve the Administrator / root prompt.
 3. **Configure proxy & rules:**
-   - Enter your upstream proxy **IP/host** and **port** in the top bar (for example `127.0.0.1` and `10810` when using Arman VPN; no default is pre-filled — `HelmX` remembers your values for future launches in `config/rules.json`).
+   - Enter your upstream proxy **IP/host** and **port** in the top bar and select the protocol (**SOCKS5** or **HTTP**). No default is pre-filled — `HelmX` remembers your values for future launches in `config/rules.json`.
    - If IP/host or port is empty or invalid, clicking **Start TUN**, **Apply & Restart**, or **Check Config** prompts you to enter both.
    - Choose **`Whitelist`** (only listed apps use proxy) or **`Blacklist`** (all apps use proxy except listed).
-   - Add apps from **Running Processes**, via **Browse .exe...**, or manually in **Rules**.
+   - Add apps from **Running Processes**, via **Browse...**, or manually in **Rules**.
 4. **Start routing:**
    - Click **Start TUN**. Status switches to `● Running (PID ...)`.
    - Check the **Logs** tab if you want to inspect `sing-box` startup or connection messages.
 5. **Apply changes:**
    - After modifying rules or settings while running, click **Apply & Restart**.
 
-> **Important:** Never leave **two TUN adapters** enabled at the same time (e.g., Arman VPN TUN + HelmX TUN). Doing so causes routing conflicts and loops.
+> **Important:** Never leave **two TUN adapters** enabled at the same time (e.g., an upstream client's TUN + HelmX TUN). Doing so causes routing conflicts and loops.
 
 ---
 
@@ -122,14 +122,10 @@ dist/
 
 By default, the following processes are always routed to `direct-out` before any Whitelist/Blacklist rules are evaluated:
 
-- `arman-vpn.exe`
-- `arman-vpn-core.exe`
-- `arman-vpn-tun.exe`
-- `aether.exe`
 - `sing-box.exe` *(locked; cannot be removed)*
 - `HelmX.exe`
 
-You can manage additional exclusions (for example `xray.exe` or `v2ray.exe` if you use a different upstream client) under **Settings & Exclusions**.
+You can add your upstream proxy/VPN client executable (for example `xray.exe` or `v2ray.exe`) under **Settings & Exclusions** to prevent routing loops.
 
 ---
 
