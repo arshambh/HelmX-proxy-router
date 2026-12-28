@@ -308,13 +308,32 @@ pub fn find_sing_box_binary(base_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn migrate_legacy_names(settings: &mut AppSettings) {
+    let mut updated = Vec::with_capacity(settings.excluded_core_processes.len());
+    for name in settings.excluded_core_processes.drain(..) {
+        let normalized = match name.as_str() {
+            "helmx.exe" => "HelmX.exe".to_string(),
+            "helmx" => "HelmX".to_string(),
+            _ => name,
+        };
+        if !updated.iter().any(|existing: &String| existing == &normalized) {
+            updated.push(normalized);
+        }
+    }
+    settings.excluded_core_processes = updated;
+}
+
 pub fn load_settings(base_dir: &Path) -> AppSettings {
     let path = settings_path(base_dir);
     if !path.is_file() {
         return AppSettings::default();
     }
     match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<AppSettings>(&text).unwrap_or_default(),
+        Ok(text) => {
+            let mut settings = serde_json::from_str::<AppSettings>(&text).unwrap_or_default();
+            migrate_legacy_names(&mut settings);
+            settings
+        }
         Err(_) => AppSettings::default(),
     }
 }
@@ -331,4 +350,27 @@ pub fn save_settings(base_dir: &Path, settings: &AppSettings) -> Result<PathBuf,
     fs::write(&tmp, json).map_err(|e| format!("Failed to write temp settings: {e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("Failed to save settings: {e}"))?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_legacy_helmx_exclusion_names_and_deduplicate() {
+        let mut settings = AppSettings {
+            excluded_core_processes: vec![
+                "sing-box.exe".to_string(),
+                "helmx.exe".to_string(),
+                "HelmX.exe".to_string(),
+                "helmx".to_string(),
+            ],
+            ..Default::default()
+        };
+        migrate_legacy_names(&mut settings);
+        assert_eq!(
+            settings.excluded_core_processes,
+            vec!["sing-box.exe", "HelmX.exe", "HelmX"]
+        );
+    }
 }

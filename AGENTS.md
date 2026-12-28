@@ -103,7 +103,7 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 ```powershell
 .\core\sing-box.exe check -c .\dist\config\singbox-runtime.json
 ```
-Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **27 tests**).
+Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **28 tests**).
 
 - **GitHub Actions (`.github/workflows/release.yml`):**
   - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, `sing_box_version`, `bundle_sing_box`, and `create_release`.
