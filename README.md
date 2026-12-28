@@ -2,6 +2,10 @@
   <img src="assets/helmx.png" alt="HelmX Icon" width="96" height="96" />
 </p>
 
+<p align="center">
+  <strong>English</strong> | <a href="README.fa.md">فارسی</a>
+</p>
+
 # HelmX
 
 A lightweight, standalone desktop utility written in **Rust (`eframe`/`egui`)** for rule-based traffic routing through a local or remote SOCKS5/HTTP proxy, powered by **`sing-box` TUN**.
@@ -105,7 +109,8 @@ HelmX/
 ├── setup-linux.sh            # Linux prerequisites installer (apt libs, Rust, sing-box)
 ├── setup-macos.sh            # macOS prerequisites installer (CLT, Rust, sing-box)
 ├── AGENTS.md                 # Architecture rules & contributor guidelines
-├── README.md                 # Documentation
+├── README.md                 # Documentation (English)
+├── README.fa.md              # Documentation (Persian / فارسی)
 ├── assets/
 │   ├── helmx.png             # App icon (also embedded into the egui window viewport)
 │   └── helmx.ico             # Multi-resolution Windows executable icon (16–256px)

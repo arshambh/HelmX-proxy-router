@@ -21,12 +21,13 @@ HelmX/
   setup-macos.sh             # macOS prerequisites installer (Xcode CLT, Rust, sing-box)
   .github/workflows/release.yml # Manual-only (workflow_dispatch) 4-OS matrix release workflow
   docs/
-    index.html               # GitHub Pages landing site with live GitHub Releases API downloads
+    index.html               # Bilingual (EN/FA) GitHub Pages landing site with live GitHub Releases API downloads
     helmx.png                # Site logo / favicon
   assets/
     helmx.png                # App icon (256x256 RGBA, also embedded into egui viewport)
     helmx.ico                # Multi-resolution Windows icon (16–256px)
-  README.md                  # User setup and usage guide
+  README.md                  # User setup and usage guide (English)
+  README.fa.md               # User setup and usage guide (Persian)
   AGENTS.md                  # Project guidelines for contributors & agents
   src/
     main.rs                  # Entry point (windows_subsystem = "windows" in release) & viewport icon

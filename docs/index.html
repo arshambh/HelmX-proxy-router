@@ -6,6 +6,9 @@
   <title>HelmX — Rule-Based Traffic Router</title>
   <meta name="description" content="Lightweight Rust desktop app for rule-based traffic routing (process, host, IP, port, protocol) powered by sing-box TUN." />
   <link rel="icon" type="image/png" href="helmx.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #0b1017;
@@ -33,6 +36,57 @@
       line-height: 1.6;
       min-height: 100vh;
       overflow-x: hidden;
+    }
+
+    html[lang="fa"] body {
+      font-family: "Vazirmatn", "Segoe UI", Tahoma, sans-serif;
+      line-height: 1.8;
+    }
+
+    html[lang="fa"] h1,
+    html[lang="fa"] h2,
+    html[lang="fa"] h3 {
+      letter-spacing: 0;
+    }
+
+    html[lang="fa"] code,
+    html[lang="fa"] pre,
+    html[lang="fa"] .rule-snippet {
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+
+    html[lang="fa"] .notes-body {
+      direction: ltr;
+      text-align: left;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .lang-toggle {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--card-border);
+      gap: 2px;
+    }
+    .lang-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .lang-btn:hover { color: var(--text); }
+    .lang-btn.active {
+      background: var(--grad);
+      color: #081219;
     }
 
     body::before {
@@ -378,7 +432,8 @@
     .notes-body p { margin: 6px 0 10px; }
     .notes-body ul,
     .notes-body ol {
-      margin: 6px 0 12px 22px;
+      margin: 6px 0 12px 0;
+      padding-inline-start: 22px;
       display: grid;
       gap: 4px;
     }
@@ -514,10 +569,14 @@
         <span>HelmX</span>
       </a>
       <nav class="nav-links">
-        <a href="#features">Features</a>
-        <a href="#downloads">Downloads</a>
-        <a href="#quickstart">Quick Start</a>
-        <a href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">GitHub</a>
+        <a href="#features" data-i18n="nav_features">Features</a>
+        <a href="#downloads" data-i18n="nav_downloads">Downloads</a>
+        <a href="#quickstart" data-i18n="nav_quickstart">Quick Start</a>
+        <a href="https://github.com/arshambh/HelmX-proxy-router" target="_blank" rel="noopener" data-i18n="nav_github">GitHub</a>
+        <div class="lang-toggle" role="group" aria-label="Language switcher">
+          <button type="button" class="lang-btn active" id="lang-en" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" id="lang-fa" data-lang="fa">فا</button>
+        </div>
       </nav>
     </div>
   </header>
@@ -535,15 +594,15 @@
             <span id="version-text">Checking latest release...</span>
           </span>
         </div>
-        <h1>Steer every packet with <span class="grad-text">HelmX</span></h1>
-        <p class="hero-sub">
+        <h1 id="hero-title">Steer every packet with <span class="grad-text">HelmX</span></h1>
+        <p class="hero-sub" id="hero-sub">
           Lightweight, native <strong>Rust</strong> desktop app for rule-based traffic routing —
           route by <strong>process, domain, IP range, wildcard, port, or protocol</strong>
           powered by <strong>sing-box TUN</strong>.
         </p>
         <div class="hero-actions">
           <a id="primary-download" class="btn btn-primary" href="#downloads">Download Latest Release</a>
-          <a class="btn btn-secondary" href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">View Source on GitHub</a>
+          <a class="btn btn-secondary" href="https://github.com/arshambh/HelmX-proxy-router" target="_blank" rel="noopener" data-i18n="hero_source">View Source on GitHub</a>
         </div>
         <p class="hero-meta" id="hero-meta">
           Cross-platform: <code>Windows x64</code> · <code>Linux x64</code> · <code>macOS arm64 / x64</code>
@@ -555,40 +614,40 @@
     <section id="features">
       <div class="container">
         <div class="section-head">
-          <h2>Built for precision & speed</h2>
-          <p>Zero .NET or WebView runtime overhead — native egui interface orchestrating sing-box cleanly.</p>
+          <h2 data-i18n="features_title">Built for precision &amp; speed</h2>
+          <p data-i18n="features_sub">Zero .NET or WebView runtime overhead — native egui interface orchestrating sing-box cleanly.</p>
         </div>
         <div class="grid-3">
           <div class="card">
             <div class="icon-box">🧭</div>
-            <h3>Process Routing</h3>
-            <p>Choose <strong>Whitelist</strong> (only selected apps proxied) or <strong>Blacklist</strong> (all apps except selected), matching by name or full path with a live process picker.</p>
+            <h3 data-i18n="f1_title">Process Routing</h3>
+            <p data-i18n-html="f1_desc">Choose <strong>Whitelist</strong> (only selected apps proxied) or <strong>Blacklist</strong> (all apps except selected), matching by name or full path with a live process picker.</p>
           </div>
           <div class="card">
             <div class="icon-box">🎯</div>
-            <h3>Host, IP &amp; Port Rules</h3>
-            <p>Proxifier-style prioritized rules with multi-line input and actions for <strong>Proxy</strong>, <strong>Direct</strong>, or <strong>Block</strong>.</p>
+            <h3 data-i18n="f2_title">Host, IP &amp; Port Rules</h3>
+            <p data-i18n-html="f2_desc">Proxifier-style prioritized rules with multi-line input and actions for <strong>Proxy</strong>, <strong>Direct</strong>, or <strong>Block</strong>, plus OS-level <code>route_exclude_address</code>.</p>
             <span class="rule-snippet">*.domain.com · 10.*.*.* · 8000-9000</span>
           </div>
           <div class="card">
             <div class="icon-box">🛡️</div>
-            <h3>Smart DNS &amp; Fallbacks</h3>
-            <p>Choose <strong>DoH</strong> (over TCP) or <strong>UDP</strong> for proxy DNS, plus multiple <strong>Direct DNS</strong> servers with sequential <code>evaluate</code> fallback for internal domains.</p>
+            <h3 data-i18n="f3_title">Smart DNS &amp; Fallbacks</h3>
+            <p data-i18n-html="f3_desc">Choose <strong>DoH</strong> (over TCP) or <strong>UDP</strong> for proxy DNS, plus multiple <strong>Direct DNS</strong> servers with sequential <code>evaluate</code> fallback for internal domains.</p>
           </div>
           <div class="card">
             <div class="icon-box">⚡</div>
-            <h3>Auto-Updates &amp; Core Setup</h3>
-            <p>Checks for new <strong>HelmX</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.</p>
+            <h3 data-i18n="f4_title">Auto-Updates &amp; Core Setup</h3>
+            <p data-i18n-html="f4_desc">Checks for new <strong>HelmX</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.</p>
           </div>
           <div class="card">
             <div class="icon-box">📋</div>
-            <h3>Clean Leveled Logs</h3>
-            <p>ANSI-free, color-coded <code>ERROR</code> / <code>WARN</code> / <code>INFO</code> / <code>DEBUG</code> viewer with live counters, search filter, clipboard copy, and file export.</p>
+            <h3 data-i18n="f5_title">Clean Leveled Logs</h3>
+            <p data-i18n-html="f5_desc">ANSI-free, color-coded <code>ERROR</code> / <code>WARN</code> / <code>INFO</code> / <code>DEBUG</code> viewer with live counters, search filter, clipboard copy, and file export.</p>
           </div>
           <div class="card">
             <div class="icon-box">🔒</div>
-            <h3>Crash-Safe &amp; Loop-Free</h3>
-            <p>Windows Job Object teardown (<code>SIGTERM</code> on Unix), private IP bypass, protected core exclusions, and pre-flight <code>sing-box check</code> validation.</p>
+            <h3 data-i18n="f6_title">Crash-Safe &amp; Loop-Free</h3>
+            <p data-i18n-html="f6_desc">Graceful <code>CTRL_BREAK_EVENT</code> / <code>SIGTERM</code> teardown, stale Wintun cleanup, Windows Job Object guard, private IP bypass, and pre-flight <code>sing-box check</code> validation.</p>
           </div>
         </div>
       </div>
@@ -598,7 +657,7 @@
     <section id="downloads">
       <div class="container">
         <div class="section-head">
-          <h2>Download latest release</h2>
+          <h2 data-i18n="dl_title">Download latest release</h2>
           <p id="download-subtitle">Automatically fetched from GitHub Releases.</p>
         </div>
 
@@ -606,48 +665,48 @@
           <div class="card" data-os="windows-x64">
             <div class="dl-top">
               <h3>Windows (x64)</h3>
-              <span class="pill pill-cyan" id="tag-windows-x64" style="display:none">Recommended</span>
+              <span class="pill pill-cyan" id="tag-windows-x64" style="display:none" data-i18n="recommended">Recommended</span>
             </div>
             <p class="dl-meta" id="meta-windows-x64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-windows-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Portable (.zip)</a>
-              <a class="btn btn-secondary btn-sm" id="bin-windows-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone (.exe)</a>
+              <a class="btn btn-primary btn-sm" id="zip-windows-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Portable (.zip)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-windows-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone (.exe)</a>
             </div>
           </div>
 
           <div class="card" data-os="linux-x64">
             <div class="dl-top">
               <h3>Linux (x64)</h3>
-              <span class="pill pill-cyan" id="tag-linux-x64" style="display:none">Recommended</span>
+              <span class="pill pill-cyan" id="tag-linux-x64" style="display:none" data-i18n="recommended">Recommended</span>
             </div>
             <p class="dl-meta" id="meta-linux-x64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-linux-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
-              <a class="btn btn-secondary btn-sm" id="bin-linux-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+              <a class="btn btn-primary btn-sm" id="zip-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-linux-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
 
           <div class="card" data-os="macos-arm64">
             <div class="dl-top">
               <h3>macOS (Apple Silicon)</h3>
-              <span class="pill pill-cyan" id="tag-macos-arm64" style="display:none">Recommended</span>
+              <span class="pill pill-cyan" id="tag-macos-arm64" style="display:none" data-i18n="recommended">Recommended</span>
             </div>
             <p class="dl-meta" id="meta-macos-arm64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-macos-arm64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
-              <a class="btn btn-secondary btn-sm" id="bin-macos-arm64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+              <a class="btn btn-primary btn-sm" id="zip-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-macos-arm64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
 
           <div class="card" data-os="macos-x64">
             <div class="dl-top">
               <h3>macOS (Intel)</h3>
-              <span class="pill pill-cyan" id="tag-macos-x64" style="display:none">Recommended</span>
+              <span class="pill pill-cyan" id="tag-macos-x64" style="display:none" data-i18n="recommended">Recommended</span>
             </div>
             <p class="dl-meta" id="meta-macos-x64">Loading asset info...</p>
             <div class="dl-btns">
-              <a class="btn btn-primary btn-sm" id="zip-macos-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
-              <a class="btn btn-secondary btn-sm" id="bin-macos-x64" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
+              <a class="btn btn-primary btn-sm" id="zip-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Archive (.tar.gz)</a>
+              <a class="btn btn-secondary btn-sm" id="bin-macos-x64" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener">Standalone Binary</a>
             </div>
           </div>
         </div>
@@ -656,11 +715,11 @@
           <div class="notes-head">
             <div>
               <strong id="notes-title">Release Notes</strong>
-              <span id="notes-type-pill" class="pill pill-green" style="margin-left:8px">Stable</span>
+              <span id="notes-type-pill" class="pill pill-green" style="margin-inline-start:8px">Stable</span>
             </div>
             <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-              <a id="checksums-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener" style="display:none">SHA256SUMS.txt</a>
-              <a id="all-releases-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">All Releases</a>
+              <a id="checksums-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" style="display:none">SHA256SUMS.txt</a>
+              <a id="all-releases-link" class="btn btn-secondary btn-sm" href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" data-i18n="all_releases">All Releases</a>
             </div>
           </div>
           <div class="notes-body" id="notes-body"></div>
@@ -672,24 +731,24 @@
     <section id="quickstart">
       <div class="container">
         <div class="section-head">
-          <h2>Quick start</h2>
-          <p>Up and running in three steps.</p>
+          <h2 data-i18n="qs_title">Quick start</h2>
+          <p data-i18n="qs_sub">Up and running in three steps.</p>
         </div>
         <div class="steps">
           <div class="card">
             <span class="step-num">1</span>
-            <h3>Keep one TUN active</h3>
-            <p>Disable TUN / System Proxy in your upstream VPN client so only its local SOCKS5 or HTTP port is listening.</p>
+            <h3 data-i18n="s1_title">Keep one TUN active</h3>
+            <p data-i18n="s1_desc">Disable TUN / System Proxy in your upstream VPN client so only its local SOCKS5 or HTTP port is listening.</p>
           </div>
           <div class="card">
             <span class="step-num">2</span>
-            <h3>Enter Proxy IP &amp; Port</h3>
-            <p>Launch HelmX with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. HelmX remembers it automatically.</p>
+            <h3 data-i18n="s2_title">Enter Proxy IP &amp; Port</h3>
+            <p data-i18n-html="s2_desc">Launch HelmX with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. HelmX remembers it automatically.</p>
           </div>
           <div class="card">
             <span class="step-num">3</span>
-            <h3>Add Rules &amp; Start TUN</h3>
-            <p>Pick apps in <strong>Process Rules</strong> or define fine-grained <strong>Host &amp; Port</strong> rules, then click <strong>Start TUN</strong>.</p>
+            <h3 data-i18n="s3_title">Add Rules &amp; Start TUN</h3>
+            <p data-i18n-html="s3_desc">Pick apps in <strong>Process Rules</strong> or define fine-grained <strong>Host &amp; Port</strong> rules, then click <strong>Start TUN</strong>.</p>
           </div>
         </div>
       </div>
@@ -698,20 +757,168 @@
 
   <footer>
     <div class="container foot-inner">
-      <div>HelmX — Built with Rust, egui &amp; sing-box</div>
+      <div data-i18n="footer_text">HelmX — Built with Rust, egui &amp; sing-box</div>
       <div class="foot-links">
-        <a href="https://github.com/arshambh/helmx-proxy-router" target="_blank" rel="noopener">Repository</a>
-        <a href="https://github.com/arshambh/helmx-proxy-router/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/arshambh/helmx-proxy-router/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://github.com/arshambh/HelmX-proxy-router" target="_blank" rel="noopener" data-i18n="foot_repo">Repository</a>
+        <a href="https://github.com/arshambh/HelmX-proxy-router/releases" target="_blank" rel="noopener" data-i18n="foot_releases">Releases</a>
+        <a href="https://github.com/arshambh/HelmX-proxy-router/issues" target="_blank" rel="noopener" data-i18n="foot_issues">Issues</a>
       </div>
     </div>
   </footer>
 
   <script>
     (function () {
-      const REPO = "arshambh/helmx-proxy-router";
+      const REPO = "arshambh/HelmX-proxy-router";
       const RELEASES_URL = `https://github.com/${REPO}/releases`;
       const API_RELEASES = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
+      const LANG_KEY = "helmx_lang";
+
+      const I18N = {
+        en: {
+          page_title: "HelmX — Rule-Based Traffic Router",
+          nav_features: "Features",
+          nav_downloads: "Downloads",
+          nav_quickstart: "Quick Start",
+          nav_github: "GitHub",
+          hero_title: 'Steer every packet with <span class="grad-text">HelmX</span>',
+          hero_sub: 'Lightweight, native <strong>Rust</strong> desktop app for rule-based traffic routing — route by <strong>process, domain, IP range, wildcard, port, or protocol</strong> powered by <strong>sing-box TUN</strong>.',
+          hero_source: "View Source on GitHub",
+          hero_meta: 'Cross-platform: <code>Windows x64</code> · <code>Linux x64</code> · <code>macOS arm64 / x64</code>',
+          primary_dl_default: "Download Latest Release",
+          primary_dl_for: (tag, label) => `Download ${tag} for ${label}`,
+          checking_release: "Checking latest release...",
+          no_release: "No published release yet",
+          no_release_sub: "Trigger Manual Release Build in GitHub Actions to publish a release.",
+          fetch_err_badge: "GitHub Releases",
+          fetch_err_sub: "Could not load live release info — open Releases directly on GitHub.",
+          fetch_err_card: "Open GitHub Releases to download",
+          loading_asset: "Loading asset info...",
+          stable: "Stable",
+          prerelease: "Pre-release",
+          showing_release: (tag, kind, count) => `Showing ${tag} (${kind}) — ${count} asset(s).`,
+          includes_sb: "Includes sing-box",
+          binary_only: "Binary only",
+          asset_missing: "Asset not included in this release",
+          bundle_label: (ext, size) => `Bundle (${ext}) · ${size}`,
+          standalone_label: (size) => `Standalone · ${size}`,
+          view_on_releases: "View on Releases",
+          no_notes: "No release notes provided.",
+          recommended: "Recommended",
+          all_releases: "All Releases",
+          features_title: "Built for precision & speed",
+          features_sub: "Zero .NET or WebView runtime overhead — native egui interface orchestrating sing-box cleanly.",
+          f1_title: "Process Routing",
+          f1_desc: "Choose <strong>Whitelist</strong> (only selected apps proxied) or <strong>Blacklist</strong> (all apps except selected), matching by name or full path with a live process picker.",
+          f2_title: "Host, IP & Port Rules",
+          f2_desc: "Proxifier-style prioritized rules with multi-line input and actions for <strong>Proxy</strong>, <strong>Direct</strong>, or <strong>Block</strong>, plus OS-level <code>route_exclude_address</code>.",
+          f3_title: "Smart DNS & Fallbacks",
+          f3_desc: "Choose <strong>DoH</strong> (over TCP) or <strong>UDP</strong> for proxy DNS, plus multiple <strong>Direct DNS</strong> servers with sequential <code>evaluate</code> fallback for internal domains.",
+          f4_title: "Auto-Updates & Core Setup",
+          f4_desc: "Checks for new <strong>HelmX</strong> and <strong>sing-box</strong> versions after launch with progress bar, percentage, retry handling, and automatic OS/arch core download.",
+          f5_title: "Clean Leveled Logs",
+          f5_desc: "ANSI-free, color-coded <code>ERROR</code> / <code>WARN</code> / <code>INFO</code> / <code>DEBUG</code> viewer with live counters, search filter, clipboard copy, and file export.",
+          f6_title: "Crash-Safe & Loop-Free",
+          f6_desc: "Graceful <code>CTRL_BREAK_EVENT</code> / <code>SIGTERM</code> teardown, stale Wintun cleanup, Windows Job Object guard, private IP bypass, and pre-flight <code>sing-box check</code> validation.",
+          dl_title: "Download latest release",
+          dl_subtitle_default: "Automatically fetched from GitHub Releases.",
+          qs_title: "Quick start",
+          qs_sub: "Up and running in three steps.",
+          s1_title: "Keep one TUN active",
+          s1_desc: "Disable TUN / System Proxy in your upstream VPN client so only its local SOCKS5 or HTTP port is listening.",
+          s2_title: "Enter Proxy IP & Port",
+          s2_desc: "Launch HelmX with elevated privileges (UAC on Windows, <code>sudo</code> on Linux/macOS) and enter your proxy IP and port. HelmX remembers it automatically.",
+          s3_title: "Add Rules & Start TUN",
+          s3_desc: "Pick apps in <strong>Process Rules</strong> or define fine-grained <strong>Host &amp; Port</strong> rules, then click <strong>Start TUN</strong>.",
+          footer_text: "HelmX — Built with Rust, egui & sing-box",
+          foot_repo: "Repository",
+          foot_releases: "Releases",
+          foot_issues: "Issues",
+          os_labels: {
+            "windows-x64": "Windows x64",
+            "linux-x64": "Linux x64",
+            "macos-arm64": "macOS (Apple Silicon)",
+            "macos-x64": "macOS (Intel)"
+          }
+        },
+        fa: {
+          page_title: "HelmX — مسیریاب قانون‌محور ترافیک",
+          nav_features: "قابلیت‌ها",
+          nav_downloads: "دانلود",
+          nav_quickstart: "شروع سریع",
+          nav_github: "گیت‌هاب",
+          hero_title: 'کنترل دقیق هر بسته با <span class="grad-text">HelmX</span>',
+          hero_sub: 'برنامه دسکتاپ سبک و بومی نوشته‌شده با <strong>Rust</strong> برای مسیریابی قانون‌محور ترافیک بر اساس <strong>پردازش، دامنه، بازه IP، وایلدکارت، پورت و پروتکل</strong> با قدرت <strong>sing-box TUN</strong>.',
+          hero_source: "مشاهده سورس در گیت‌هاب",
+          hero_meta: 'چندسکویی: <code>Windows x64</code> · <code>Linux x64</code> · <code>macOS arm64 / x64</code>',
+          primary_dl_default: "دانلود آخرین نسخه",
+          primary_dl_for: (tag, label) => `دانلود نسخه ${tag} برای ${label}`,
+          checking_release: "در حال بررسی آخرین نسخه...",
+          no_release: "هنوز نسخه‌ای منتشر نشده است",
+          no_release_sub: "برای انتشار نسخه، ورک‌فلوی دستی Manual Release Build را در GitHub Actions اجرا کنید.",
+          fetch_err_badge: "نسخه‌های گیت‌هاب",
+          fetch_err_sub: "دریافت خودکار اطلاعات نسخه انجام نشد — مستقیماً صفحه Releases را در گیت‌هاب باز کنید.",
+          fetch_err_card: "برای دانلود صفحه Releases را باز کنید",
+          loading_asset: "در حال دریافت اطلاعات فایل...",
+          stable: "پایدار",
+          prerelease: "پیش‌انتشار",
+          showing_release: (tag, kind, count) => `نمایش نسخه ${tag} (${kind}) — ${count} فایل.`,
+          includes_sb: "همراه با sing-box",
+          binary_only: "فقط فایل اجرایی",
+          asset_missing: "فایل این سیستم‌عامل در این نسخه موجود نیست",
+          bundle_label: (ext, size) => `بسته کامل (${ext}) · ${size}`,
+          standalone_label: (size) => `فایل تکی · ${size}`,
+          view_on_releases: "مشاهده در Releases",
+          no_notes: "توضیحاتی برای این نسخه ثبت نشده است.",
+          recommended: "پیشنهادی",
+          all_releases: "همه نسخه‌ها",
+          features_title: "ساخته‌شده برای دقت و سرعت",
+          features_sub: "بدون نیاز به .NET یا WebView — رابط کاربری بومی egui در کنار هسته قدرتمند sing-box.",
+          f1_title: "مسیریابی بر اساس پردازش",
+          f1_desc: "انتخاب حالت <strong>Whitelist</strong> (فقط برنامه‌های منتخب از پروکسی) یا <strong>Blacklist</strong> (همه برنامه‌ها به‌جز منتخب)، با تطبیق نام یا مسیر کامل و انتخابگر زنده پردازش‌ها.",
+          f2_title: "قوانین Host، IP و Port",
+          f2_desc: "قوانین اولویت‌بندی‌شده به سبک Proxifier با ورودی چندخطی و اکشن‌های <strong>Proxy</strong>، <strong>Direct</strong> و <strong>Block</strong>، به‌همراه <code>route_exclude_address</code> در سطح سیستم‌عامل.",
+          f3_title: "DNS هوشمند و Fallback",
+          f3_desc: "پشتیبانی از <strong>DoH</strong> (روی TCP) یا <strong>UDP</strong> برای DNS پروکسی و چندین سرور <strong>Direct DNS</strong> با fallback ترتیبی <code>evaluate</code> برای دامنه‌های داخلی.",
+          f4_title: "آپدیت خودکار و دانلود هسته",
+          f4_desc: "بررسی نسخه جدید <strong>HelmX</strong> و <strong>sing-box</strong> پس از اجرا با نوار پیشرفت، درصد، دکمه تلاش مجدد و دانلود خودکار هسته متناسب با سیستم‌عامل.",
+          f5_title: "لاگ‌های تمیز و سطح‌بندی‌شده",
+          f5_desc: "نمایشگر رنگی بدون کد ANSI برای سطوح <code>ERROR</code> / <code>WARN</code> / <code>INFO</code> / <code>DEBUG</code> با شمارنده زنده، جست‌وجو، کپی و خروجی فایل.",
+          f6_title: "ایمن در برابر کرش و حلقه",
+          f6_desc: "توقف اصولی با <code>CTRL_BREAK_EVENT</code> / <code>SIGTERM</code>، پاک‌سازی آداپتورهای Wintun جامانده، Job Object ویندوز، دور زدن IP خصوصی و اعتبارسنجی <code>sing-box check</code>.",
+          dl_title: "دانلود آخرین نسخه",
+          dl_subtitle_default: "دریافت خودکار از GitHub Releases.",
+          qs_title: "شروع سریع",
+          qs_sub: "در سه مرحله آماده استفاده است.",
+          s1_title: "فقط یک TUN فعال باشد",
+          s1_desc: "در کلاینت VPN بالادستی، TUN و System Proxy را خاموش کنید تا فقط پورت محلی SOCKS5 یا HTTP آن فعال باشد.",
+          s2_title: "وارد کردن IP و پورت پروکسی",
+          s2_desc: "برنامه HelmX را با دسترسی ادمین (UAC در ویندوز، <code>sudo</code> در لینوکس/مک) اجرا کرده و IP و پورت پروکسی را وارد کنید. HelmX آن را به خاطر می‌سپارد.",
+          s3_title: "افزودن قوانین و شروع TUN",
+          s3_desc: "برنامه‌ها را در <strong>Process Rules</strong> یا قوانین دقیق‌تر را در <strong>Host &amp; Port</strong> تعریف کنید و روی <strong>Start TUN</strong> بزنید.",
+          footer_text: "HelmX — ساخته‌شده با Rust، egui و sing-box",
+          foot_repo: "مخزن کد",
+          foot_releases: "نسخه‌ها",
+          foot_issues: "گزارش مشکل",
+          os_labels: {
+            "windows-x64": "ویندوز x64",
+            "linux-x64": "لینوکس x64",
+            "macos-arm64": "مک‌اواس (Apple Silicon)",
+            "macos-x64": "مک‌اواس (Intel)"
+          }
+        }
+      };
+
+      let currentLang = "en";
+      try {
+        const saved = localStorage.getItem(LANG_KEY);
+        if (saved === "fa" || saved === "en") currentLang = saved;
+      } catch (_) {}
+
+      let releaseState = { status: "loading", release: null };
+
+      function t() {
+        return I18N[currentLang];
+      }
 
       function formatBytes(bytes) {
         if (!bytes) return "";
@@ -731,37 +938,174 @@
         return "windows-x64";
       }
 
+      const detected = detectPlatform();
+
       function highlightRecommended(osKey, release) {
         const card = document.querySelector(`.card[data-os="${osKey}"]`);
         const tag = document.getElementById(`tag-${osKey}`);
         if (card) card.classList.add("recommended");
         if (tag) tag.style.display = "inline-block";
 
+        const btn = document.getElementById("primary-download");
         if (release && Array.isArray(release.assets)) {
           const ext = osKey === "windows-x64" ? ".zip" : ".tar.gz";
           const asset = release.assets.find(a => a.name.toLowerCase().endsWith(`-${osKey}${ext}`));
           if (asset) {
-            const btn = document.getElementById("primary-download");
-            const labelMap = {
-              "windows-x64": "Windows x64",
-              "linux-x64": "Linux x64",
-              "macos-arm64": "macOS (Apple Silicon)",
-              "macos-x64": "macOS (Intel)"
-            };
             btn.href = asset.browser_download_url;
-            btn.textContent = `Download ${release.tag_name} for ${labelMap[osKey]}`;
+            btn.textContent = t().primary_dl_for(release.tag_name, t().os_labels[osKey]);
+            return;
           }
         }
+        btn.href = "#downloads";
+        btn.textContent = t().primary_dl_default;
       }
 
-      const detected = detectPlatform();
-      highlightRecommended(detected, null);
+      function applyStaticTranslations() {
+        const dict = t();
+        document.documentElement.lang = currentLang;
+        document.documentElement.dir = currentLang === "fa" ? "rtl" : "ltr";
+        document.title = dict.page_title;
 
-      async function loadLatestRelease() {
+        document.querySelectorAll("[data-i18n]").forEach(el => {
+          const key = el.getAttribute("data-i18n");
+          if (typeof dict[key] === "string") el.textContent = dict[key];
+        });
+        document.querySelectorAll("[data-i18n-html]").forEach(el => {
+          const key = el.getAttribute("data-i18n-html");
+          if (typeof dict[key] === "string") el.innerHTML = dict[key];
+        });
+
+        document.getElementById("hero-title").innerHTML = dict.hero_title;
+        document.getElementById("hero-sub").innerHTML = dict.hero_sub;
+        document.getElementById("hero-meta").innerHTML = dict.hero_meta;
+
+        document.getElementById("lang-en").classList.toggle("active", currentLang === "en");
+        document.getElementById("lang-fa").classList.toggle("active", currentLang === "fa");
+      }
+
+      function renderReleaseUI() {
+        const dict = t();
         const badgeText = document.getElementById("version-text");
         const badgeDot = document.getElementById("version-dot");
         const subtitle = document.getElementById("download-subtitle");
 
+        if (releaseState.status === "loading") {
+          badgeText.textContent = dict.checking_release;
+          subtitle.textContent = dict.dl_subtitle_default;
+          document.querySelectorAll(".dl-meta").forEach(el => {
+            el.textContent = dict.loading_asset;
+          });
+          highlightRecommended(detected, null);
+          return;
+        }
+
+        if (releaseState.status === "empty") {
+          badgeText.textContent = dict.no_release;
+          subtitle.textContent = dict.no_release_sub;
+          highlightRecommended(detected, null);
+          return;
+        }
+
+        if (releaseState.status === "error") {
+          badgeText.textContent = dict.fetch_err_badge;
+          subtitle.textContent = dict.fetch_err_sub;
+          document.querySelectorAll(".dl-meta").forEach(el => {
+            el.textContent = dict.fetch_err_card;
+          });
+          highlightRecommended(detected, null);
+          return;
+        }
+
+        const latest = releaseState.release;
+        const isPre = !!latest.prerelease;
+        const kindLabel = isPre ? dict.prerelease : dict.stable;
+        const locale = currentLang === "fa" ? "fa-IR" : undefined;
+        const date = latest.published_at ? new Date(latest.published_at).toLocaleDateString(locale) : "";
+
+        badgeText.textContent = `${latest.tag_name} · ${kindLabel}${date ? " · " + date : ""}`;
+        badgeDot.classList.toggle("pre", isPre);
+        subtitle.textContent = dict.showing_release(latest.tag_name, kindLabel, latest.assets.length);
+
+        const map = [
+          { key: "windows-x64", zipExt: ".zip", binExt: ".exe" },
+          { key: "linux-x64", zipExt: ".tar.gz", binExt: "" },
+          { key: "macos-arm64", zipExt: ".tar.gz", binExt: "" },
+          { key: "macos-x64", zipExt: ".tar.gz", binExt: "" }
+        ];
+
+        for (const item of map) {
+          const zipAsset = latest.assets.find(a =>
+            a.name.toLowerCase().endsWith(`-${item.key}${item.zipExt}`)
+          );
+          const binAsset = latest.assets.find(a => {
+            const lower = a.name.toLowerCase();
+            if (item.binExt) return lower.endsWith(`-${item.key}${item.binExt}`);
+            return lower.endsWith(`-${item.key}`);
+          });
+
+          const zipBtn = document.getElementById(`zip-${item.key}`);
+          const binBtn = document.getElementById(`bin-${item.key}`);
+          const meta = document.getElementById(`meta-${item.key}`);
+
+          if (zipAsset) {
+            zipBtn.href = zipAsset.browser_download_url;
+            zipBtn.textContent = dict.bundle_label(item.zipExt, formatBytes(zipAsset.size));
+          } else {
+            zipBtn.href = latest.html_url || RELEASES_URL;
+            zipBtn.textContent = dict.view_on_releases;
+          }
+
+          if (binAsset) {
+            binBtn.style.display = "inline-flex";
+            binBtn.href = binAsset.browser_download_url;
+            binBtn.textContent = dict.standalone_label(formatBytes(binAsset.size));
+          } else {
+            binBtn.style.display = "none";
+          }
+
+          if (zipAsset || binAsset) {
+            meta.textContent = `${latest.tag_name} · ${zipAsset ? dict.includes_sb : dict.binary_only}`;
+          } else {
+            meta.textContent = dict.asset_missing;
+          }
+        }
+
+        const sums = latest.assets.find(a => a.name.toUpperCase() === "SHA256SUMS.TXT");
+        if (sums) {
+          const sumsLink = document.getElementById("checksums-link");
+          sumsLink.href = sums.browser_download_url;
+          sumsLink.style.display = "inline-flex";
+        }
+
+        highlightRecommended(detected, latest);
+
+        const notesBox = document.getElementById("release-notes-box");
+        const notesTitle = document.getElementById("notes-title");
+        const notesPill = document.getElementById("notes-type-pill");
+        const notesBody = document.getElementById("notes-body");
+        notesTitle.textContent = latest.name || `HelmX ${latest.tag_name}`;
+        notesPill.textContent = kindLabel;
+        notesPill.className = `pill ${isPre ? "pill-amber" : "pill-green"}`;
+        notesBody.innerHTML = renderMarkdown((latest.body || dict.no_notes).trim());
+        notesBox.style.display = "block";
+      }
+
+      function setLanguage(lang) {
+        currentLang = lang === "fa" ? "fa" : "en";
+        try {
+          localStorage.setItem(LANG_KEY, currentLang);
+        } catch (_) {}
+        applyStaticTranslations();
+        renderReleaseUI();
+      }
+
+      document.getElementById("lang-en").addEventListener("click", () => setLanguage("en"));
+      document.getElementById("lang-fa").addEventListener("click", () => setLanguage("fa"));
+
+      applyStaticTranslations();
+      renderReleaseUI();
+
+      async function loadLatestRelease() {
         try {
           const res = await fetch(API_RELEASES, {
             headers: { Accept: "application/vnd.github+json" }
@@ -770,86 +1114,16 @@
           const releases = await res.json();
           const usable = releases.filter(r => !r.draft);
           if (!usable.length) {
-            badgeText.textContent = "No published release yet";
-            subtitle.textContent = "Trigger Manual Release Build in GitHub Actions to publish a release.";
+            releaseState = { status: "empty", release: null };
+            renderReleaseUI();
             return;
           }
-
           const latest = usable.find(r => !r.prerelease) || usable[0];
-          const isPre = !!latest.prerelease;
-          const date = latest.published_at ? new Date(latest.published_at).toLocaleDateString() : "";
-
-          badgeText.textContent = `${latest.tag_name} · ${isPre ? "Pre-release" : "Stable"}${date ? " · " + date : ""}`;
-          if (isPre) badgeDot.classList.add("pre");
-          subtitle.textContent = `Showing ${latest.tag_name} (${isPre ? "Pre-release" : "Stable"}) — ${latest.assets.length} asset(s).`;
-
-          const map = [
-            { key: "windows-x64", zipExt: ".zip", binExt: ".exe" },
-            { key: "linux-x64", zipExt: ".tar.gz", binExt: "" },
-            { key: "macos-arm64", zipExt: ".tar.gz", binExt: "" },
-            { key: "macos-x64", zipExt: ".tar.gz", binExt: "" }
-          ];
-
-          for (const item of map) {
-            const zipAsset = latest.assets.find(a =>
-              a.name.toLowerCase().endsWith(`-${item.key}${item.zipExt}`)
-            );
-            const binAsset = latest.assets.find(a => {
-              const lower = a.name.toLowerCase();
-              if (item.binExt) return lower.endsWith(`-${item.key}${item.binExt}`);
-              return lower.endsWith(`-${item.key}`);
-            });
-
-            const zipBtn = document.getElementById(`zip-${item.key}`);
-            const binBtn = document.getElementById(`bin-${item.key}`);
-            const meta = document.getElementById(`meta-${item.key}`);
-
-            if (zipAsset) {
-              zipBtn.href = zipAsset.browser_download_url;
-              zipBtn.textContent = `Bundle (${item.zipExt}) · ${formatBytes(zipAsset.size)}`;
-            } else {
-              zipBtn.href = latest.html_url || RELEASES_URL;
-              zipBtn.textContent = "View on Releases";
-            }
-
-            if (binAsset) {
-              binBtn.href = binAsset.browser_download_url;
-              binBtn.textContent = `Standalone · ${formatBytes(binAsset.size)}`;
-            } else {
-              binBtn.style.display = "none";
-            }
-
-            if (zipAsset || binAsset) {
-              meta.textContent = `${latest.tag_name} · ${zipAsset ? "Includes sing-box" : "Binary only"}`;
-            } else {
-              meta.textContent = "Asset not included in this release";
-            }
-          }
-
-          const sums = latest.assets.find(a => a.name.toUpperCase() === "SHA256SUMS.TXT");
-          if (sums) {
-            const sumsLink = document.getElementById("checksums-link");
-            sumsLink.href = sums.browser_download_url;
-            sumsLink.style.display = "inline-flex";
-          }
-
-          highlightRecommended(detected, latest);
-
-          const notesBox = document.getElementById("release-notes-box");
-          const notesTitle = document.getElementById("notes-title");
-          const notesPill = document.getElementById("notes-type-pill");
-          const notesBody = document.getElementById("notes-body");
-          notesTitle.textContent = latest.name || `HelmX ${latest.tag_name}`;
-          notesPill.textContent = isPre ? "Pre-release" : "Stable";
-          notesPill.className = `pill ${isPre ? "pill-amber" : "pill-green"}`;
-          notesBody.innerHTML = renderMarkdown((latest.body || "No release notes provided.").trim());
-          notesBox.style.display = "block";
+          releaseState = { status: "ready", release: latest };
+          renderReleaseUI();
         } catch (err) {
-          badgeText.textContent = "GitHub Releases";
-          subtitle.textContent = "Could not load live release info — open Releases directly on GitHub.";
-          document.querySelectorAll(".dl-meta").forEach(el => {
-            el.textContent = "Open GitHub Releases to download";
-          });
+          releaseState = { status: "error", release: null };
+          renderReleaseUI();
         }
       }
 
