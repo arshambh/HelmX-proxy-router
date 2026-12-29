@@ -10,19 +10,14 @@
 
 ```mermaid
 flowchart LR
-    P2["فاز 2: مدیریت و بکاپ<br/>Import/Export · Profiles<br/>جستجو و فیلتر رول‌ها"]
-    P3["فاز 3: قدرت Proxifier<br/>Live Connections · Speed<br/>Quick Rule از لاگ"]
+    P2["فاز 2: پروفایل‌ها<br/>Profiles"]
     P4["فاز 4: شبکه پیشرفته<br/>Multi-Proxy · Rule-Set (.srs)<br/>TUN/IPv6 · Kill Switch · Tray"]
-    P2 --> P3 --> P4
+    P2 --> P4
 ```
 
 | فاز | فیچر | اولویت | فایل‌های اصلی درگیر |
 |---|---|---|---|
-| **فاز 2** | Import / Export تنظیمات و رول‌ها | متوسط | `src/models.rs`, `src/app.rs` |
 | **فاز 2** | پروفایل‌های چندگانه (Profiles) | متوسط | `src/models.rs`, `src/app.rs` |
-| **فاز 2** | جستجو/فیلتر و جابه‌جایی سریع رول‌ها | متوسط | `src/app.rs` |
-| **فاز 3** | مانیتور زنده اتصال‌ها و سرعت (`clash_api`) | بالا | `src/config_gen.rs`, `src/runner.rs`, ماژول `src/connections.rs`, `src/app.rs` |
-| **فاز 3** | ساخت سریع Rule از روی لاگ یا اتصال زنده | متوسط | `src/app.rs` |
 | **فاز 4** | چند پروکسی (Multiple Outbounds) + Failover | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/app.rs` |
 | **فاز 4** | پشتیبانی از `rule_set` (`.srs` / GeoIP / GeoSite) | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/updater.rs`, `src/app.rs` |
 | **فاز 4** | تنظیمات پیشرفته TUN، IPv6 و `log.level` | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/app.rs` |
@@ -33,37 +28,12 @@ flowchart LR
 
 ## جزئیات فیچرهای باقی‌مانده
 
-### فاز 2 — مدیریت قوانین، بکاپ و بهره‌وری
+### فاز 2 — پروفایل‌ها
 
-#### 2.1 Import / Export قوانین و تنظیمات
-- دو دکمه `Export...` و `Import...` در تب `Settings & Exclusions` با `rfd` file dialog.
-- امکان خروجی گرفتن فقط از رول‌ها یا کل تنظیمات (با حذف پیش‌فرض credential یا هشدار صریح قبل از Export).
-- اعتبارسنجی JSON پیش از جایگزینی/Merge.
-- **فایل‌ها:** `src/models.rs`, `src/app.rs`.
-
-#### 2.2 پروفایل‌های چندگانه (`Profiles`)
+#### 2.1 پروفایل‌های چندگانه (`Profiles`)
 - ذخیره پروفایل‌ها در `config/profiles/<name>.json` با حفظ سازگاری کامل با `config/rules.json`.
 - ComboBox در هدر برای سوییچ سریع + ساخت/تغییرنام/حذف پروفایل در Settings.
 - **فایل‌ها:** `src/models.rs`, `src/app.rs`.
-
-#### 2.3 جستجو، فیلتر و مرتب‌سازی سریع رول‌ها
-- باکس جستجو و فیلتر اکشن (`All` / `Proxy` / `Direct` / `Block` / `Disabled`) در تب‌های `Process Rules` و `Host & Port`.
-- دکمه‌های `Top` / `Bottom` (و در ادامه Drag & Drop) برای مرتب‌سازی اولویت در `Host & Port`.
-- **فایل‌ها:** `src/app.rs`.
-
----
-
-### فاز 3 — قابلیت‌های سطح Proxifier
-
-#### 3.1 مانیتور زنده اتصال‌ها و سرعت (`Live Connections`)
-- فعال‌سازی اختیاری `experimental.clash_api` روی `127.0.0.1:<port>` با `secret` تصادفی در هر نشست.
-- Polling سبک از `/connections` و `/traffic` (فقط وقتی تب باز است یا برای tooltip تِری).
-- تب جدید `Connections`: نام پروسس، مقصد (`host:port`)، پروتکل، Rule/Outbound، مصرف آپلود/دانلود، سرعت لحظه‌ای و دکمه بستن اتصال.
-- **فایل‌ها:** `src/models.rs`, `src/config_gen.rs`, `src/connections.rs` (جدید), `src/runner.rs`, `src/app.rs`.
-
-#### 3.2 ساخت سریع Rule از روی لاگ یا اتصال زنده
-- منوی راست‌کلیک یا دکمه `+ Rule` روی ردیف‌های `Connections` و `Logs` برای باز کردن دیالوگ `TrafficRule` با مقادیر پیش‌پر‌شده.
-- **فایل‌ها:** `src/app.rs`.
 
 ---
 

@@ -2,6 +2,7 @@
 
 mod app;
 mod config_gen;
+mod connections;
 mod job_object;
 mod models;
 mod process_list;

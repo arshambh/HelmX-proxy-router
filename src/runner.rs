@@ -1,16 +1,19 @@
-use crate::config_gen::generate_singbox_config;
+use crate::config_gen::{LiveApiConfig, generate_singbox_config_with_api};
 use crate::job_object::{ChildJobObject, graceful_stop_child};
 use crate::models::{
     AppSettings, find_sing_box_binary, runtime_config_path, sing_box_binary_name,
 };
 use std::collections::VecDeque;
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_LOG_LINES: usize = 2000;
 
@@ -262,6 +265,7 @@ pub struct SingBoxRunner {
     state: EngineState,
     logs: Arc<Mutex<VecDeque<LogEntry>>>,
     active_settings: Option<AppSettings>,
+    active_api: Option<LiveApiConfig>,
 }
 
 impl SingBoxRunner {
@@ -272,6 +276,15 @@ impl SingBoxRunner {
             state: EngineState::Stopped,
             logs: Arc::new(Mutex::new(VecDeque::new())),
             active_settings: None,
+            active_api: None,
+        }
+    }
+
+    pub fn active_api(&self) -> Option<&LiveApiConfig> {
+        if self.is_running() {
+            self.active_api.as_ref()
+        } else {
+            None
         }
     }
 
@@ -331,6 +344,7 @@ impl SingBoxRunner {
         {
             self.child = None;
             self.active_settings = None;
+            self.active_api = None;
             let msg = format!("sing-box exited with status: {status}");
             let prefix = if status.success() { "[manager]" } else { "[error]" };
             Self::push_log(&self.logs, format!("{prefix} {msg}"));
@@ -347,7 +361,7 @@ impl SingBoxRunner {
         let core_path = find_sing_box_binary(base_dir).ok_or_else(|| {
             format!("{bin} not found. Place it inside core/{bin} next to the app or on PATH.")
         })?;
-        let cfg_path = Self::write_runtime_config(base_dir, settings)?;
+        let cfg_path = Self::write_runtime_config(base_dir, settings, None)?;
         let mut cmd = Command::new(&core_path);
         cmd.args(["check", "-c"]).arg(&cfg_path);
         configure_background_command(&mut cmd);
@@ -366,8 +380,12 @@ impl SingBoxRunner {
         }
     }
 
-    fn write_runtime_config(base_dir: &Path, settings: &AppSettings) -> Result<PathBuf, String> {
-        let json = generate_singbox_config(settings)?;
+    fn write_runtime_config(
+        base_dir: &Path,
+        settings: &AppSettings,
+        live_api: Option<&LiveApiConfig>,
+    ) -> Result<PathBuf, String> {
+        let json = generate_singbox_config_with_api(settings, live_api)?;
         let cfg_path = runtime_config_path(base_dir);
         if let Some(parent) = cfg_path.parent() {
             fs::create_dir_all(parent)
@@ -376,6 +394,38 @@ impl SingBoxRunner {
         fs::write(&cfg_path, json)
             .map_err(|e| format!("Failed to write singbox-runtime.json: {e}"))?;
         Ok(cfg_path)
+    }
+
+    fn allocate_live_api(&self) -> Option<LiveApiConfig> {
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => {
+                Self::push_log(
+                    &self.logs,
+                    format!("[warn] Could not allocate loopback port for Live Connections: {e}"),
+                );
+                return None;
+            }
+        };
+        let port = listener.local_addr().ok()?.port();
+        drop(listener);
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u128(now);
+        h1.write_u32(std::process::id());
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(h1.finish());
+        h2.write_u16(port);
+        let secret = format!("{:016x}{:016x}", h1.finish(), h2.finish());
+
+        Some(LiveApiConfig {
+            addr: format!("127.0.0.1:{port}"),
+            secret,
+        })
     }
 
     pub fn start(&mut self, base_dir: &Path, settings: &AppSettings) -> Result<(), String> {
@@ -399,7 +449,13 @@ impl SingBoxRunner {
             msg
         })?;
 
-        let cfg_path = match Self::write_runtime_config(base_dir, settings) {
+        let live_api = if settings.enable_live_monitor {
+            self.allocate_live_api()
+        } else {
+            None
+        };
+
+        let cfg_path = match Self::write_runtime_config(base_dir, settings, live_api.as_ref()) {
             Ok(p) => p,
             Err(e) => {
                 self.state = EngineState::Error(e.clone());
@@ -481,6 +537,7 @@ impl SingBoxRunner {
         let pid = child.id();
         self.child = Some(child);
         self.active_settings = Some(settings.clone());
+        self.active_api = live_api;
         self.state = EngineState::Running { pid, core_path };
         Ok(())
     }
@@ -504,6 +561,7 @@ impl SingBoxRunner {
             }
         }
         self.active_settings = None;
+        self.active_api = None;
         if matches!(self.state, EngineState::Running { .. }) {
             self.state = EngineState::Stopped;
         }
@@ -526,6 +584,7 @@ fn settings_affect_tun(a: &AppSettings, b: &AppSettings) -> bool {
         || a.route_exclude_addresses != b.route_exclude_addresses
         || a.block_quic_on_http != b.block_quic_on_http
         || a.tun_interface_name != b.tun_interface_name
+        || a.enable_live_monitor != b.enable_live_monitor
         || a.excluded_core_processes != b.excluded_core_processes
         || a.traffic_rules != b.traffic_rules
         || a.rules != b.rules

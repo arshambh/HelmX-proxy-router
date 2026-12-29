@@ -171,6 +171,73 @@ impl ProcessRule {
     }
 }
 
+pub fn default_enable_live_monitor() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesOnlyExport {
+    #[serde(default)]
+    pub traffic_rules: Vec<TrafficRule>,
+    #[serde(default)]
+    pub rules: Vec<ProcessRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportedData {
+    Full(Box<AppSettings>),
+    RulesOnly(RulesOnlyExport),
+}
+
+pub fn export_settings_json(
+    settings: &AppSettings,
+    include_credentials: bool,
+) -> Result<String, String> {
+    let mut snapshot = settings.clone();
+    if !include_credentials {
+        snapshot.proxy_username.clear();
+        snapshot.proxy_password.clear();
+    }
+    serde_json::to_string_pretty(&snapshot)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))
+}
+
+pub fn export_rules_only_json(settings: &AppSettings) -> Result<String, String> {
+    let payload = RulesOnlyExport {
+        traffic_rules: settings.traffic_rules.clone(),
+        rules: settings.rules.clone(),
+    };
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize rules: {e}"))
+}
+
+pub fn parse_import_json(raw: &str) -> Result<ImportedData, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid JSON file: {e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "Import file must contain a JSON object.".to_string())?;
+
+    if obj.contains_key("proxy_host")
+        || obj.contains_key("routing_mode")
+        || obj.contains_key("tun_interface_name")
+        || obj.contains_key("dns_mode")
+    {
+        let mut settings: AppSettings = serde_json::from_value(value)
+            .map_err(|e| format!("Invalid HelmX settings JSON: {e}"))?;
+        migrate_legacy_names(&mut settings);
+        return Ok(ImportedData::Full(Box::new(settings)));
+    }
+
+    if obj.contains_key("rules") || obj.contains_key("traffic_rules") {
+        let rules_only: RulesOnlyExport = serde_json::from_value(value)
+            .map_err(|e| format!("Invalid HelmX rules JSON: {e}"))?;
+        return Ok(ImportedData::RulesOnly(rules_only));
+    }
+
+    Err("JSON file does not contain HelmX settings or rules.".to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -190,6 +257,8 @@ pub struct AppSettings {
     pub route_exclude_addresses: String,
     pub block_quic_on_http: bool,
     pub tun_interface_name: String,
+    #[serde(default = "default_enable_live_monitor")]
+    pub enable_live_monitor: bool,
     pub close_behavior: CloseBehavior,
     pub auto_check_updates: bool,
     pub excluded_core_processes: Vec<String>,
@@ -220,6 +289,7 @@ impl Default for AppSettings {
             route_exclude_addresses: String::new(),
             block_quic_on_http: true,
             tun_interface_name: default_tun_interface_name().to_string(),
+            enable_live_monitor: default_enable_live_monitor(),
             close_behavior: CloseBehavior::Ask,
             auto_check_updates: true,
             excluded_core_processes: default_excluded_processes(),
@@ -568,5 +638,44 @@ mod tests {
             linux_user_data_dir(None, Some("root"), None, Some("/root")),
             Some(PathBuf::from("/root/.local/share/helmx"))
         );
+    }
+
+    #[test]
+    fn export_and_import_strip_credentials_by_default_and_detect_format() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 1080;
+        settings.proxy_username = "alice".into();
+        settings.proxy_password = "secret".into();
+        settings.rules.push(ProcessRule {
+            enabled: true,
+            name: "Code.exe".into(),
+            path: None,
+            match_by: MatchBy::Name,
+        });
+
+        let redacted = export_settings_json(&settings, false).unwrap();
+        match parse_import_json(&redacted).unwrap() {
+            ImportedData::Full(s) => {
+                assert_eq!(s.proxy_username, "");
+                assert_eq!(s.proxy_password, "");
+                assert_eq!(s.rules.len(), 1);
+            }
+            _ => panic!("expected full settings"),
+        }
+
+        let with_creds = export_settings_json(&settings, true).unwrap();
+        match parse_import_json(&with_creds).unwrap() {
+            ImportedData::Full(s) => assert_eq!(s.proxy_password, "secret"),
+            _ => panic!("expected full settings"),
+        }
+
+        let rules_json = export_rules_only_json(&settings).unwrap();
+        match parse_import_json(&rules_json).unwrap() {
+            ImportedData::RulesOnly(r) => assert_eq!(r.rules.len(), 1),
+            _ => panic!("expected rules-only payload"),
+        }
+
+        assert!(parse_import_json(r#"{"foo":"bar"}"#).is_err());
     }
 }

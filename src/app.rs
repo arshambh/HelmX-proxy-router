@@ -1,9 +1,14 @@
 use crate::config_gen::validate_traffic_rule;
+use crate::connections::{
+    ConnectionsSnapshot, LiveConnection, format_rate, spawn_close_connection,
+    spawn_connections_fetch,
+};
 use crate::job_object::is_elevated;
 use crate::models::{
-    AppSettings, CloseBehavior, DnsMode, MatchBy, ProcessRule, ProxyDnsProtocol, ProxyProtocol,
-    RoutingMode, RuleAction, RuleProtocol, TrafficRule, app_base_dir, default_excluded_processes,
-    find_sing_box_binary, load_settings, save_settings, sing_box_binary_name,
+    AppSettings, CloseBehavior, DnsMode, ImportedData, MatchBy, ProcessRule, ProxyDnsProtocol,
+    ProxyProtocol, RoutingMode, RuleAction, RuleProtocol, TrafficRule, app_base_dir,
+    default_excluded_processes, export_rules_only_json, export_settings_json, find_sing_box_binary,
+    load_settings, parse_import_json, save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, LogEntry, LogLevel, SingBoxRunner};
@@ -25,8 +30,25 @@ enum Tab {
     Rules,
     TrafficRules,
     Processes,
+    Connections,
     Settings,
     Logs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrafficRuleFilter {
+    All,
+    Proxy,
+    Direct,
+    Block,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionsFilter {
+    All,
+    Proxy,
+    Direct,
 }
 
 fn truncate_middle(text: &str, max_chars: usize) -> String {
@@ -129,6 +151,10 @@ pub struct HelmXApp {
     testing_proxy: bool,
     proxy_test_result: Option<Result<ProxyTestResult, String>>,
     manual_rule_text: String,
+    rules_search: String,
+    traffic_rules_search: String,
+    traffic_rules_filter: TrafficRuleFilter,
+    export_include_credentials: bool,
     excluded_input: String,
     process_search: String,
     running_processes: Vec<RunningProcess>,
@@ -139,6 +165,15 @@ pub struct HelmXApp {
     log_show_warn: bool,
     log_show_info: bool,
     log_show_debug: bool,
+    // Live connections monitor state
+    connections_rx: Option<Receiver<Result<ConnectionsSnapshot, String>>>,
+    conn_action_rx: Option<Receiver<Result<(), String>>>,
+    connections_snapshot: ConnectionsSnapshot,
+    connections_error: Option<String>,
+    connections_last_poll: Option<Instant>,
+    connections_paused: bool,
+    connections_search: String,
+    connections_filter: ConnectionsFilter,
     // Update state
     first_frame_at: Option<Instant>,
     startup_checks_done: bool,
@@ -201,6 +236,10 @@ impl HelmXApp {
             testing_proxy: false,
             proxy_test_result: None,
             manual_rule_text: String::new(),
+            rules_search: String::new(),
+            traffic_rules_search: String::new(),
+            traffic_rules_filter: TrafficRuleFilter::All,
+            export_include_credentials: false,
             excluded_input: String::new(),
             process_search: String::new(),
             running_processes,
@@ -211,6 +250,14 @@ impl HelmXApp {
             log_show_warn: true,
             log_show_info: true,
             log_show_debug: false,
+            connections_rx: None,
+            conn_action_rx: None,
+            connections_snapshot: ConnectionsSnapshot::default(),
+            connections_error: None,
+            connections_last_poll: None,
+            connections_paused: false,
+            connections_search: String::new(),
+            connections_filter: ConnectionsFilter::All,
             first_frame_at: None,
             startup_checks_done: false,
             sing_box_version: None,
@@ -287,6 +334,112 @@ impl HelmXApp {
 
     fn clear_proxy_test(&mut self) {
         self.proxy_test_result = None;
+    }
+
+    fn poll_connections(&mut self, ctx: &egui::Context) {
+        // Consume close-connection action outcome first.
+        if let Some(rx) = self.conn_action_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.conn_action_rx = None;
+                    self.connections_last_poll = None;
+                }
+                Ok(Err(err)) => {
+                    self.conn_action_rx = None;
+                    self.status_message = Some((err, true));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.conn_action_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(rx) = self.connections_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(snap)) => {
+                    self.connections_rx = None;
+                    self.connections_snapshot = snap;
+                    self.connections_error = None;
+                }
+                Ok(Err(err)) => {
+                    self.connections_rx = None;
+                    self.connections_error = Some(err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.connections_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        let Some(api) = self.runner.active_api().cloned() else {
+            if !self.connections_snapshot.connections.is_empty() || self.connections_error.is_some()
+            {
+                self.connections_snapshot = ConnectionsSnapshot::default();
+                self.connections_error = None;
+                self.connections_last_poll = None;
+            }
+            return;
+        };
+
+        if self.active_tab != Tab::Connections
+            || self.connections_paused
+            || self.connections_rx.is_some()
+        {
+            return;
+        }
+
+        let elapsed = self
+            .connections_last_poll
+            .map(|t| t.elapsed())
+            .unwrap_or(Duration::from_secs(2));
+        if self.connections_last_poll.is_none() || elapsed >= Duration::from_secs(1) {
+            let elapsed_secs = elapsed.as_secs_f64();
+            self.connections_last_poll = Some(Instant::now());
+            let prev_global = (
+                self.connections_snapshot.upload_total,
+                self.connections_snapshot.download_total,
+            );
+            self.connections_rx = Some(spawn_connections_fetch(
+                api,
+                self.connections_snapshot.totals_map.clone(),
+                prev_global,
+                elapsed_secs,
+                ctx.clone(),
+            ));
+        }
+    }
+
+    fn open_quick_rule_from_connection(&mut self, conn: &LiveConnection) {
+        let proto = match conn.network.as_str() {
+            "TCP" => RuleProtocol::Tcp,
+            "UDP" => RuleProtocol::Udp,
+            _ => RuleProtocol::Any,
+        };
+        let is_proxied = conn.outbound.to_ascii_lowercase().contains("proxy");
+        let action = if is_proxied {
+            RuleAction::Direct
+        } else {
+            RuleAction::Proxy
+        };
+        let name = match (conn.process_name.is_empty(), conn.host.is_empty()) {
+            (false, false) => format!("{} -> {}", conn.process_name, conn.host),
+            (false, true) => conn.process_name.clone(),
+            (true, false) => conn.host.clone(),
+            (true, true) => "Quick rule".to_string(),
+        };
+        self.draft_rule = TrafficRule {
+            enabled: true,
+            name,
+            applications: conn.process_name.clone(),
+            target_hosts: conn.host.clone(),
+            target_ports: conn.port.clone(),
+            protocol: proto,
+            action,
+        };
+        self.draft_rule_error = None;
+        self.editing_rule_idx = Some(None);
     }
 
     fn start_update_check(&mut self, ctx: egui::Context) {
@@ -985,6 +1138,14 @@ impl HelmXApp {
                     format!("Host & Port ({})", self.settings.traffic_rules.len()),
                 );
                 ui.selectable_value(&mut self.active_tab, Tab::Processes, "Running Processes");
+                let conn_label = if self.runner.active_api().is_some()
+                    && !self.connections_snapshot.connections.is_empty()
+                {
+                    format!("Connections ({})", self.connections_snapshot.connections.len())
+                } else {
+                    "Connections".to_string()
+                };
+                ui.selectable_value(&mut self.active_tab, Tab::Connections, conn_label);
                 ui.selectable_value(&mut self.active_tab, Tab::Settings, "Settings & Exclusions");
                 ui.selectable_value(&mut self.active_tab, Tab::Logs, "Logs");
             });
@@ -1102,6 +1263,42 @@ impl HelmXApp {
             return;
         }
 
+        let query = self.rules_search.trim().to_lowercase();
+        let matched_indices: Vec<usize> = self
+            .settings
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                if query.is_empty() {
+                    return true;
+                }
+                rule.name.to_lowercase().contains(&query)
+                    || rule
+                        .path
+                        .as_deref()
+                        .is_some_and(|p| p.to_lowercase().contains(&query))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.rules_search)
+                    .hint_text("Filter by process or path...")
+                    .desired_width(240.0),
+            );
+            if !self.rules_search.is_empty() && ui.small_button("Clear").clicked() {
+                self.rules_search.clear();
+            }
+            ui.colored_label(
+                egui::Color32::GRAY,
+                format!("Showing {}/{}", matched_indices.len(), self.settings.rules.len()),
+            );
+        });
+        ui.add_space(4.0);
+
         let mut remove_idx: Option<usize> = None;
         let mut changed = false;
 
@@ -1118,7 +1315,8 @@ impl HelmXApp {
                     ui.strong("");
                     ui.end_row();
 
-                    for (idx, rule) in self.settings.rules.iter_mut().enumerate() {
+                    for idx in matched_indices {
+                        let rule = &mut self.settings.rules[idx];
                         if ui.checkbox(&mut rule.enabled, "").changed() {
                             changed = true;
                         }
@@ -1599,6 +1797,144 @@ impl HelmXApp {
             {
                 changed = true;
             }
+            if ui
+                .checkbox(
+                    &mut self.settings.enable_live_monitor,
+                    "Enable Live Connections monitor (local loopback clash_api)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.heading("Backup & Import / Export");
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut self.export_include_credentials,
+                "Include proxy username & password when exporting all settings",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Export Rules Only...").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("helmx-rules.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        match export_rules_only_json(&self.settings)
+                            .and_then(|json| {
+                                std::fs::write(&path, json)
+                                    .map_err(|e| format!("Failed to write file: {e}"))
+                            }) {
+                            Ok(()) => {
+                                self.status_message = Some((
+                                    format!("Exported rules to {}", path.display()),
+                                    false,
+                                ));
+                            }
+                            Err(err) => {
+                                self.status_message = Some((err, true));
+                            }
+                        }
+                    }
+                }
+                if ui.button("Export All Settings...").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("helmx-settings.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        match export_settings_json(&self.settings, self.export_include_credentials)
+                            .and_then(|json| {
+                                std::fs::write(&path, json)
+                                    .map_err(|e| format!("Failed to write file: {e}"))
+                            }) {
+                            Ok(()) => {
+                                let note = if self.export_include_credentials {
+                                    " (with credentials)"
+                                } else {
+                                    " (credentials omitted)"
+                                };
+                                self.status_message = Some((
+                                    format!("Exported settings{note} to {}", path.display()),
+                                    false,
+                                ));
+                            }
+                            Err(err) => {
+                                self.status_message = Some((err, true));
+                            }
+                        }
+                    }
+                }
+                if ui.button("Import JSON...").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("JSON", &["json"])
+                        .pick_file()
+                {
+                    match std::fs::read_to_string(&path)
+                        .map_err(|e| format!("Failed to read file: {e}"))
+                        .and_then(|raw| parse_import_json(&raw))
+                    {
+                        Ok(imported) => {
+                            let validation = match &imported {
+                                ImportedData::Full(s) => s
+                                    .traffic_rules
+                                    .iter()
+                                    .try_for_each(validate_traffic_rule),
+                                ImportedData::RulesOnly(r) => r
+                                    .traffic_rules
+                                    .iter()
+                                    .try_for_each(validate_traffic_rule),
+                            };
+                            match validation {
+                                Ok(()) => match imported {
+                                    ImportedData::Full(s) => {
+                                        self.settings = *s;
+                                        self.port_text = if self.settings.proxy_port > 0 {
+                                            self.settings.proxy_port.to_string()
+                                        } else {
+                                            String::new()
+                                        };
+                                        self.clear_proxy_test();
+                                        changed = true;
+                                        self.status_message = Some((
+                                            format!("Imported settings from {}", path.display()),
+                                            false,
+                                        ));
+                                    }
+                                    ImportedData::RulesOnly(r) => {
+                                        self.settings.traffic_rules = r.traffic_rules;
+                                        self.settings.rules = r.rules;
+                                        changed = true;
+                                        self.status_message = Some((
+                                            format!("Imported rules from {}", path.display()),
+                                            false,
+                                        ));
+                                    }
+                                },
+                                Err(err) => {
+                                    self.status_message =
+                                        Some((format!("Import rejected: {err}"), true));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            self.status_message = Some((err, true));
+                        }
+                    }
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Import auto-detects rules-only or full settings backups and validates all Host & Port rules before applying.",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                )
+                .wrap(),
+            );
 
             if TrayController::is_supported() {
                 ui.add_space(12.0);
@@ -1886,6 +2222,242 @@ impl HelmXApp {
         }
     }
 
+    fn render_connections_tab(&mut self, ui: &mut egui::Ui) {
+        if !self.runner.is_running() {
+            ui.add_space(16.0);
+            ui.label("TUN is stopped. Click 'Start TUN' to inspect live connections.");
+            return;
+        }
+        if self.runner.active_api().is_none() {
+            ui.add_space(16.0);
+            ui.add(
+                egui::Label::new(
+                    "Live Connections monitor is disabled for the current session. Enable it in Settings & Exclusions, then click Apply & Restart.",
+                )
+                .wrap(),
+            );
+            return;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "↑ {} ({})",
+                format_rate(self.connections_snapshot.upload_speed),
+                format_bytes(self.connections_snapshot.upload_total)
+            ));
+            ui.separator();
+            ui.strong(format!(
+                "↓ {} ({})",
+                format_rate(self.connections_snapshot.download_speed),
+                format_bytes(self.connections_snapshot.download_total)
+            ));
+            ui.separator();
+            let pause_label = if self.connections_paused {
+                "Resume"
+            } else {
+                "Pause"
+            };
+            if ui.small_button(pause_label).clicked() {
+                self.connections_paused = !self.connections_paused;
+                if !self.connections_paused {
+                    self.connections_last_poll = None;
+                }
+            }
+            if ui
+                .add_enabled(
+                    !self.connections_snapshot.connections.is_empty(),
+                    egui::Button::new("Close All").small(),
+                )
+                .clicked()
+                && let Some(api) = self.runner.active_api().cloned()
+            {
+                self.conn_action_rx = Some(spawn_close_connection(api, None, ui.ctx().clone()));
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.connections_search)
+                    .hint_text("Process, host, port, or rule...")
+                    .desired_width(240.0),
+            );
+            let filter_label = match self.connections_filter {
+                ConnectionsFilter::All => "All",
+                ConnectionsFilter::Proxy => "Proxy",
+                ConnectionsFilter::Direct => "Direct",
+            };
+            egui::ComboBox::from_id_salt("connections_filter")
+                .selected_text(filter_label)
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.connections_filter, ConnectionsFilter::All, "All");
+                    ui.selectable_value(
+                        &mut self.connections_filter,
+                        ConnectionsFilter::Proxy,
+                        "Proxy",
+                    );
+                    ui.selectable_value(
+                        &mut self.connections_filter,
+                        ConnectionsFilter::Direct,
+                        "Direct",
+                    );
+                });
+            if (!self.connections_search.is_empty()
+                || self.connections_filter != ConnectionsFilter::All)
+                && ui.small_button("Clear").clicked()
+            {
+                self.connections_search.clear();
+                self.connections_filter = ConnectionsFilter::All;
+            }
+        });
+
+        if let Some(err) = &self.connections_error {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(err)
+                        .color(egui::Color32::from_rgb(245, 190, 75))
+                        .small(),
+                )
+                .wrap(),
+            );
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+
+        let query = self.connections_search.trim().to_lowercase();
+        let filtered: Vec<LiveConnection> = self
+            .connections_snapshot
+            .connections
+            .iter()
+            .filter(|c| {
+                let ob = c.outbound.to_ascii_lowercase();
+                let filter_ok = match self.connections_filter {
+                    ConnectionsFilter::All => true,
+                    ConnectionsFilter::Proxy => ob.contains("proxy"),
+                    ConnectionsFilter::Direct => ob.contains("direct"),
+                };
+                if !filter_ok {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                c.process_name.to_lowercase().contains(&query)
+                    || c.destination.to_lowercase().contains(&query)
+                    || c.rule.to_lowercase().contains(&query)
+                    || ob.contains(&query)
+                    || c.network.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+
+        if filtered.is_empty() {
+            ui.add_space(12.0);
+            ui.label("No active connections match the current filter.");
+            return;
+        }
+
+        let mut quick_rule_conn: Option<LiveConnection> = None;
+        let mut close_id: Option<String> = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("connections_grid")
+                .num_columns(7)
+                .striped(true)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    ui.strong("Process");
+                    ui.strong("Destination");
+                    ui.strong("Proto");
+                    ui.strong("Outbound");
+                    ui.strong("Up / Down");
+                    ui.strong("Speed");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    for conn in &filtered {
+                        let proc_display = if conn.process_name.is_empty() {
+                            "—"
+                        } else {
+                            conn.process_name.as_str()
+                        };
+                        let resp = ui.add(
+                            egui::Label::new(truncate_middle(proc_display, 22))
+                                .sense(egui::Sense::hover()),
+                        );
+                        if !conn.process_path.is_empty() {
+                            resp.on_hover_ui(|ui| {
+                                ui.set_max_width(560.0);
+                                ui.monospace(&conn.process_path);
+                            });
+                        }
+
+                        show_path_cell(ui, Some(conn.destination.as_str()), 30);
+                        ui.label(&conn.network);
+
+                        let ob_lower = conn.outbound.to_ascii_lowercase();
+                        let ob_color = if ob_lower.contains("proxy") {
+                            egui::Color32::from_rgb(56, 189, 248)
+                        } else if ob_lower.contains("direct") {
+                            egui::Color32::from_rgb(76, 209, 128)
+                        } else {
+                            egui::Color32::LIGHT_GRAY
+                        };
+                        let ob_resp = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&conn.outbound).color(ob_color),
+                            )
+                            .sense(egui::Sense::hover()),
+                        );
+                        if !conn.rule.is_empty() {
+                            ob_resp.on_hover_text(format!("Matched rule: {}", conn.rule));
+                        }
+
+                        ui.monospace(format!(
+                            "{} / {}",
+                            format_bytes(conn.upload),
+                            format_bytes(conn.download)
+                        ));
+                        ui.monospace(format!(
+                            "↑{} ↓{}",
+                            format_rate(conn.upload_speed),
+                            format_rate(conn.download_speed)
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("+ Rule")
+                                .on_hover_text("Create a Host & Port rule from this connection")
+                                .clicked()
+                            {
+                                quick_rule_conn = Some(conn.clone());
+                            }
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Close this connection")
+                                .clicked()
+                            {
+                                close_id = Some(conn.id.clone());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some(conn) = quick_rule_conn {
+            self.open_quick_rule_from_connection(&conn);
+        }
+        if let Some(id) = close_id
+            && let Some(api) = self.runner.active_api().cloned()
+        {
+            self.conn_action_rx = Some(spawn_close_connection(api, Some(id), ui.ctx().clone()));
+        }
+    }
+
     fn render_traffic_rules_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(
             egui::RichText::new(
@@ -1921,11 +2493,100 @@ impl HelmXApp {
             return;
         }
 
+        let query = self.traffic_rules_search.trim().to_lowercase();
+        let is_filtered = !query.is_empty() || self.traffic_rules_filter != TrafficRuleFilter::All;
+        let matched_indices: Vec<usize> = self
+            .settings
+            .traffic_rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                let filter_ok = match self.traffic_rules_filter {
+                    TrafficRuleFilter::All => true,
+                    TrafficRuleFilter::Proxy => rule.enabled && rule.action == RuleAction::Proxy,
+                    TrafficRuleFilter::Direct => rule.enabled && rule.action == RuleAction::Direct,
+                    TrafficRuleFilter::Block => rule.enabled && rule.action == RuleAction::Block,
+                    TrafficRuleFilter::Disabled => !rule.enabled,
+                };
+                if !filter_ok {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                rule.name.to_lowercase().contains(&query)
+                    || rule.applications.to_lowercase().contains(&query)
+                    || rule.target_hosts.to_lowercase().contains(&query)
+                    || rule.target_ports.to_lowercase().contains(&query)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.traffic_rules_search)
+                    .hint_text("Name, app, host, or port...")
+                    .desired_width(220.0),
+            );
+            let filter_label = match self.traffic_rules_filter {
+                TrafficRuleFilter::All => "All",
+                TrafficRuleFilter::Proxy => "Proxy",
+                TrafficRuleFilter::Direct => "Direct",
+                TrafficRuleFilter::Block => "Block",
+                TrafficRuleFilter::Disabled => "Disabled",
+            };
+            egui::ComboBox::from_id_salt("traffic_rule_filter")
+                .selected_text(filter_label)
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.traffic_rules_filter,
+                        TrafficRuleFilter::All,
+                        "All",
+                    );
+                    ui.selectable_value(
+                        &mut self.traffic_rules_filter,
+                        TrafficRuleFilter::Proxy,
+                        "Proxy",
+                    );
+                    ui.selectable_value(
+                        &mut self.traffic_rules_filter,
+                        TrafficRuleFilter::Direct,
+                        "Direct",
+                    );
+                    ui.selectable_value(
+                        &mut self.traffic_rules_filter,
+                        TrafficRuleFilter::Block,
+                        "Block",
+                    );
+                    ui.selectable_value(
+                        &mut self.traffic_rules_filter,
+                        TrafficRuleFilter::Disabled,
+                        "Disabled",
+                    );
+                });
+            if is_filtered && ui.small_button("Clear").clicked() {
+                self.traffic_rules_search.clear();
+                self.traffic_rules_filter = TrafficRuleFilter::All;
+            }
+            ui.colored_label(
+                egui::Color32::GRAY,
+                format!(
+                    "Showing {}/{}",
+                    matched_indices.len(),
+                    self.settings.traffic_rules.len()
+                ),
+            );
+        });
+        ui.add_space(4.0);
+
         let len = self.settings.traffic_rules.len();
         let mut changed = false;
         let mut remove_idx: Option<usize> = None;
         let mut edit_idx: Option<usize> = None;
         let mut move_swap: Option<(usize, usize)> = None;
+        let mut move_to_edge: Option<(usize, bool)> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("traffic_rules_grid")
@@ -1943,7 +2604,8 @@ impl HelmXApp {
                     ui.strong("Actions");
                     ui.end_row();
 
-                    for (idx, rule) in self.settings.traffic_rules.iter_mut().enumerate() {
+                    for idx in matched_indices {
+                        let rule = &mut self.settings.traffic_rules[idx];
                         if ui.checkbox(&mut rule.enabled, "").changed() {
                             changed = true;
                         }
@@ -1990,14 +2652,37 @@ impl HelmXApp {
                         ui.colored_label(action_color, action_text);
 
                         ui.horizontal(|ui| {
-                            if ui.add_enabled(idx > 0, egui::Button::new("↑").small()).clicked() {
+                            if ui
+                                .add_enabled(!is_filtered && idx > 0, egui::Button::new("⤒").small())
+                                .on_hover_text("Move to top")
+                                .clicked()
+                            {
+                                move_to_edge = Some((idx, true));
+                            }
+                            if ui
+                                .add_enabled(!is_filtered && idx > 0, egui::Button::new("↑").small())
+                                .clicked()
+                            {
                                 move_swap = Some((idx, idx - 1));
                             }
                             if ui
-                                .add_enabled(idx + 1 < len, egui::Button::new("↓").small())
+                                .add_enabled(
+                                    !is_filtered && idx + 1 < len,
+                                    egui::Button::new("↓").small(),
+                                )
                                 .clicked()
                             {
                                 move_swap = Some((idx, idx + 1));
+                            }
+                            if ui
+                                .add_enabled(
+                                    !is_filtered && idx + 1 < len,
+                                    egui::Button::new("⤓").small(),
+                                )
+                                .on_hover_text("Move to bottom")
+                                .clicked()
+                            {
+                                move_to_edge = Some((idx, false));
                             }
                             if ui.small_button("Edit").clicked() {
                                 edit_idx = Some(idx);
@@ -2011,6 +2696,15 @@ impl HelmXApp {
                 });
         });
 
+        if let Some((idx, to_top)) = move_to_edge {
+            let item = self.settings.traffic_rules.remove(idx);
+            if to_top {
+                self.settings.traffic_rules.insert(0, item);
+            } else {
+                self.settings.traffic_rules.push(item);
+            }
+            changed = true;
+        }
         if let Some((a, b)) = move_swap {
             self.settings.traffic_rules.swap(a, b);
             changed = true;
@@ -2236,6 +2930,7 @@ impl eframe::App for HelmXApp {
 
         self.poll_updates(ui.ctx());
         self.poll_proxy_test();
+        self.poll_connections(ui.ctx());
 
         let tray_tip = match self.runner.state() {
             EngineState::Running { pid, .. } => format!("HelmX - Running (PID {pid})"),
@@ -2271,7 +2966,15 @@ impl eframe::App for HelmXApp {
         }
 
         if self.runner.is_running() || self.active_download.is_some() || self.checking_updates {
-            ui.ctx().request_repaint_after(Duration::from_millis(120));
+            let interval = if self.active_tab == Tab::Connections
+                && self.runner.active_api().is_some()
+                && !self.connections_paused
+            {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_millis(120)
+            };
+            ui.ctx().request_repaint_after(interval);
         }
 
         self.render_header(ui);
@@ -2281,6 +2984,7 @@ impl eframe::App for HelmXApp {
             Tab::Rules => self.render_rules_tab(ui),
             Tab::TrafficRules => self.render_traffic_rules_tab(ui),
             Tab::Processes => self.render_processes_tab(ui),
+            Tab::Connections => self.render_connections_tab(ui),
             Tab::Settings => self.render_settings_tab(ui),
             Tab::Logs => self.render_logs_tab(ui),
         });

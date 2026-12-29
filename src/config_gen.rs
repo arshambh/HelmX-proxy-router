@@ -528,8 +528,24 @@ fn push_dns_fallback_rules(
     }
 }
 
+/// Localhost-only `experimental.clash_api` settings for live connection monitoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveApiConfig {
+    pub addr: String,
+    pub secret: String,
+}
+
 /// Generates a sing-box v1.12–1.14+ compatible JSON configuration string.
+#[cfg(test)]
 pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String> {
+    generate_singbox_config_with_api(settings, None)
+}
+
+/// Generates a sing-box v1.12–1.14+ configuration string with optional loopback `clash_api`.
+pub fn generate_singbox_config_with_api(
+    settings: &AppSettings,
+    live_api: Option<&LiveApiConfig>,
+) -> Result<String, String> {
     let host = settings.proxy_host.trim();
     if host.is_empty() || settings.proxy_port == 0 {
         return Err("Please enter both proxy IP/host and port (1-65535).".to_string());
@@ -836,14 +852,19 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
         );
     }
 
-    let config = json!({
-        "log": {
+    let mut config_map = Map::new();
+    config_map.insert(
+        "log".into(),
+        json!({
             "level": "info",
             "timestamp": true
-        },
-        "dns": Value::Object(dns_block),
-        "inbounds": [Value::Object(tun_inbound)],
-        "outbounds": [
+        }),
+    );
+    config_map.insert("dns".into(), Value::Object(dns_block));
+    config_map.insert("inbounds".into(), json!([Value::Object(tun_inbound)]));
+    config_map.insert(
+        "outbounds".into(),
+        json!([
             {
                 "type": "direct",
                 "tag": "direct-out",
@@ -852,17 +873,32 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
                 "tcp_keep_alive_interval": "10s"
             },
             proxy_outbound
-        ],
-        "route": {
+        ]),
+    );
+    config_map.insert(
+        "route".into(),
+        json!({
             "auto_detect_interface": true,
             "default_domain_resolver": "direct-dns",
             "find_process": true,
             "final": route_final,
             "rules": route_rules
-        }
-    });
+        }),
+    );
+    if let Some(api) = live_api {
+        config_map.insert(
+            "experimental".into(),
+            json!({
+                "clash_api": {
+                    "external_controller": api.addr,
+                    "secret": api.secret
+                }
+            }),
+        );
+    }
 
-    serde_json::to_string_pretty(&config).map_err(|e| format!("Failed to serialize sing-box config: {e}"))
+    serde_json::to_string_pretty(&Value::Object(config_map))
+        .map_err(|e| format!("Failed to serialize sing-box config: {e}"))
 }
 
 #[cfg(test)]
@@ -1454,5 +1490,30 @@ mod tests {
         settings.proxy_password = "secret".into();
         let err = generate_singbox_config(&settings).unwrap_err();
         assert!(err.contains("username"));
+    }
+
+    #[test]
+    fn live_api_config_emits_experimental_clash_api_only_when_provided() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+
+        let without: Value =
+            serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        assert!(without.get("experimental").is_none());
+
+        let api = LiveApiConfig {
+            addr: "127.0.0.1:19090".into(),
+            secret: "deadbeef".into(),
+        };
+        let with_api: Value = serde_json::from_str(
+            &generate_singbox_config_with_api(&settings, Some(&api)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            with_api["experimental"]["clash_api"]["external_controller"],
+            "127.0.0.1:19090"
+        );
+        assert_eq!(with_api["experimental"]["clash_api"]["secret"], "deadbeef");
     }
 }
