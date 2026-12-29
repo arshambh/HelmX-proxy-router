@@ -1,6 +1,6 @@
 # نقشه راه و پلن پیاده‌سازی فیچرهای HelmX
 
-این سند همه فیچرهای پیشنهادی برای توسعه HelmX را در فازهای اولویت‌بندی‌شده فهرست می‌کند و برای **بخش احراز هویت پروکسی (Username / Password)** یک طرح اجرایی دقیق ارائه می‌دهد.
+این سند فقط فیچرهای باقی‌مانده و پیشنهادی برای توسعه HelmX را در فازهای اولویت‌بندی‌شده فهرست می‌کند.
 
 > این پلن منطبق با معماری فعلی HelmX (`Rust 2024`، `eframe/egui 0.38.1`، `sing-box v1.14.11`، جداسازی کامل `config_gen.rs` از UI و عدم ذخیره هیچ مقدار پیش‌فرض پروکسی) طراحی شده است.
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    P1["فاز 1: Quick Wins<br/>Auth پروکسی · Test Proxy<br/>Pending Changes"]
+    P1["فاز 1: Quick Wins<br/>Test Proxy<br/>Pending Changes"]
     P2["فاز 2: مدیریت و بکاپ<br/>Import/Export · Profiles<br/>جستجو و فیلتر رول‌ها"]
     P3["فاز 3: قدرت Proxifier<br/>Live Connections · Speed<br/>Quick Rule از لاگ"]
     P4["فاز 4: شبکه پیشرفته<br/>Multi-Proxy · Rule-Set (.srs)<br/>TUN/IPv6 · Kill Switch · Tray"]
@@ -19,7 +19,6 @@ flowchart LR
 
 | فاز | فیچر | اولویت | فایل‌های اصلی درگیر |
 |---|---|---|---|
-| **فاز 1** | **Proxy Username / Password** | بالا | `src/models.rs`, `src/config_gen.rs`, `src/updater.rs`, `src/app.rs` |
 | **فاز 1** | Test Proxy & Exit IP Check | بالا | `src/updater.rs` (یا ماژول جدید `src/proxy_check.rs`), `src/app.rs` |
 | **فاز 1** | نشانگر تغییرات اعمال‌نشده (Pending Changes) | بالا | `src/app.rs` |
 | **فاز 2** | Import / Export تنظیمات و رول‌ها | متوسط | `src/models.rs`, `src/app.rs` |
@@ -35,58 +34,7 @@ flowchart LR
 
 ---
 
-## طرح اجرایی دقیق: Proxy Username & Password
-
-تصمیم تأییدشده: ذخیره محلی `proxy_username` و `proxy_password` در `config/rules.json` (gitignored)، بدون هیچ وابستگی جدید در `Cargo.toml`.
-
-### 1. مدل داده — [src/models.rs](src/models.rs)
-افزودن دو فیلد جدید در `AppSettings` با مقدار پیش‌فرض خالی (`#[serde(default)]` فعال است تا فایل‌های قدیمی بدون خطا بارگذاری شوند):
-
-```rust
-pub proxy_username: String,
-pub proxy_password: String,
-```
-
-- در `AppSettings::default()` هر دو با `String::new()` مقداردهی شوند.
-- افزودن متد کمکی `has_proxy_auth(&self) -> bool`.
-- `username` هنگام تولید کانفیگ/URL `trim` می‌شود، اما `password` نباید `trim` شود تا فاصله‌های عمدی ابتدا/انتها حفظ شوند.
-
-> **نکته امنیتی:** `proxy_password` به‌صورت محلی در `config/rules.json` ذخیره می‌شود. این فایل در `.gitignore` است و هیچ‌گاه نباید کامیت شود. همچنین `proxy_password` یا URL کامل حاوی `user:pass` نباید در لاگ‌ها یا پیام‌های خطا نمایش داده شود.
-
-### 2. تولید کانفیگ `sing-box` — [src/config_gen.rs](src/config_gen.rs)
-در `generate_singbox_config` هنگام ساخت `proxy_outbound`:
-
-- اگر `proxy_password` غیرخالی باشد ولی `proxy_username.trim()` خالی باشد → خطای واضح برگردانده شود:
-  `"Proxy username is required when proxy password is set."`
-- اگر `proxy_username.trim()` غیرخالی باشد:
-  - فیلد `"username"` به outbound (`socks` یا `http`) اضافه می‌شود.
-  - اگر `proxy_password` نیز غیرخالی باشد، فیلد `"password"` اضافه می‌شود.
-- وقتی auth تنظیم نشده باشد، هیچ فیلد اضافه‌ای در JSON تولید نمی‌شود.
-
-### 3. آپدیتر و دانلودر — [src/updater.rs](src/updater.rs)
-- افزودن `username: String` و `password: String` به `ProxyConfig`.
-- افزودن تابع `percent_encode_userinfo(&str)` برای کدگذاری کاراکترهای خاص (مثل `@`, `:`, `/`, `?`, `#`, `%`, `+`, فاصله) مطابق RFC 3986.
-- تولید URL به شکل `{scheme}://{enc_user}:{enc_pass}@{host}:{port}` (یا `{scheme}://{enc_user}@{host}:{port}` اگر password خالی باشد).
-- عدم نمایش URL حاوی credential در پیام خطای `build_agent`.
-
-### 4. رابط کاربری — [src/app.rs](src/app.rs)
-- افزودن `show_proxy_password: bool` در `HelmXApp` (پیش‌فرض `false`).
-- به‌روزرسانی `proxy_config(&self)` و `validate_proxy_input(&mut self)`.
-- دکمه کوچک `Auth` / `Auth ✓` کنار فیلد `Port` در هدر برای دسترسی سریع به تب `Settings & Exclusions`.
-- سکشن `Proxy Authentication (Optional)` در تب `Settings & Exclusions` شامل:
-  - `Username` (`TextEdit::singleline`)
-  - `Password` (`TextEdit::singleline` با `.password(!self.show_proxy_password)`) + دکمه `Show` / `Hide`
-  - دکمه `Clear` برای پاک‌کردن سریع
-  - توضیح کوتاه امنیتی و یادآوری `Apply & Restart`.
-
-### 5. تست‌های واحد و اعتبارسنجی
-- تست‌های `config_gen.rs`: SOCKS5 با auth، HTTP با auth، بدون auth، و خطای password بدون username.
-- تست‌های `updater.rs`: percent-encoding کاراکترهای خاص، بدون auth، و فقط username.
-- اجرای `.\core\sing-box.exe check`، `cargo test` و `cargo build --release` با `0 warnings / 0 errors`.
-
----
-
-## جزئیات سایر فیچرهای نقشه راه
+## جزئیات فیچرهای باقی‌مانده
 
 ### فاز 1 — Quick Wins (تکمیل‌کننده تجربه پایه)
 
