@@ -2,6 +2,7 @@ use crate::models::{ProxyProtocol, find_sing_box_binary, sing_box_binary_name};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -51,6 +52,100 @@ pub enum UpdateEvent {
         target: UpdateTarget,
         error: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyTestResult {
+    pub latency_ms: u64,
+    pub exit_ip: Option<String>,
+    pub endpoint: String,
+}
+
+const PROXY_TEST_ENDPOINTS: &[&str] = &[
+    "https://api.ipify.org",
+    "https://ifconfig.me/ip",
+    "https://icanhazip.com",
+];
+
+fn validate_proxy_test_url(proxy: &ProxyConfig) -> Result<String, String> {
+    let host = proxy.host.trim();
+    if host.is_empty() || proxy.port == 0 {
+        return Err("Please enter both proxy IP/host and port (1-65535).".to_string());
+    }
+    if proxy.username.trim().is_empty() && !proxy.password.is_empty() {
+        return Err("Proxy username is required when proxy password is set.".to_string());
+    }
+    proxy
+        .proxy_url()
+        .ok_or_else(|| "Invalid proxy URL or authentication settings.".to_string())
+}
+
+fn parse_exit_ip(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    trimmed.parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+pub fn spawn_proxy_test(
+    proxy: ProxyConfig,
+    ctx: eframe::egui::Context,
+) -> Receiver<Result<ProxyTestResult, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let outcome = (|| -> Result<ProxyTestResult, String> {
+            let proxy_url = validate_proxy_test_url(&proxy)?;
+            let agent = build_agent(Some(&proxy_url), 8)?;
+            let mut last_err = String::new();
+
+            for endpoint in PROXY_TEST_ENDPOINTS {
+                let start = Instant::now();
+                match agent.get(*endpoint).call() {
+                    Ok(mut resp) => {
+                        let status = resp.status().as_u16();
+                        if status == 407 {
+                            return Err(
+                                "Proxy authentication failed (HTTP 407). Check username and password."
+                                    .to_string(),
+                            );
+                        }
+                        if status >= 400 {
+                            last_err = format!("HTTP {status} from {endpoint}");
+                            continue;
+                        }
+                        let latency_ms = start.elapsed().as_millis() as u64;
+                        let exit_ip = resp
+                            .body_mut()
+                            .read_to_string()
+                            .ok()
+                            .and_then(|body| parse_exit_ip(&body));
+                        return Ok(ProxyTestResult {
+                            latency_ms,
+                            exit_ip,
+                            endpoint: (*endpoint).to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains("407") {
+                            return Err(
+                                "Proxy authentication failed (HTTP 407). Check username and password."
+                                    .to_string(),
+                            );
+                        }
+                        last_err = msg;
+                    }
+                }
+            }
+
+            if last_err.is_empty() {
+                Err("Could not reach test endpoints through the proxy.".to_string())
+            } else {
+                Err(last_err)
+            }
+        })();
+        let _ = tx.send(outcome);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 #[derive(Debug, Clone)]
@@ -789,5 +884,29 @@ mod tests {
         let https_url = https_proxy.proxy_url().expect("https proxy url");
         assert_eq!(https_url, "https://alice:secret@127.0.0.1:1080");
         assert!(build_agent(Some(&https_url), 5).is_ok());
+    }
+
+    #[test]
+    fn proxy_test_helpers_validate_inputs_and_parse_exit_ip() {
+        assert_eq!(parse_exit_ip("203.0.113.10\n").as_deref(), Some("203.0.113.10"));
+        assert_eq!(parse_exit_ip(" 2001:db8::1 "), Some("2001:db8::1".to_string()));
+        assert_eq!(parse_exit_ip("<html>error</html>"), None);
+
+        let missing_host = ProxyConfig {
+            host: String::new(),
+            port: 1080,
+            protocol: ProxyProtocol::Socks5,
+            username: String::new(),
+            password: String::new(),
+        };
+        assert!(validate_proxy_test_url(&missing_host).is_err());
+
+        let pass_only = ProxyConfig {
+            host: "127.0.0.1".into(),
+            password: "secret".into(),
+            ..missing_host
+        };
+        let err = validate_proxy_test_url(&pass_only).unwrap_err();
+        assert!(err.contains("username"));
     }
 }

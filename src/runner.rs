@@ -284,7 +284,13 @@ impl SingBoxRunner {
     }
 
     pub fn is_dirty(&self, current: &AppSettings) -> bool {
-        self.is_running() && self.active_settings.as_ref() != Some(current)
+        if !self.is_running() {
+            return false;
+        }
+        let Some(active) = self.active_settings.as_ref() else {
+            return false;
+        };
+        settings_affect_tun(active, current)
     }
 
     pub fn logs_snapshot(&self) -> Vec<LogEntry> {
@@ -505,6 +511,26 @@ impl SingBoxRunner {
     }
 }
 
+fn settings_affect_tun(a: &AppSettings, b: &AppSettings) -> bool {
+    a.proxy_host != b.proxy_host
+        || a.proxy_port != b.proxy_port
+        || a.proxy_protocol != b.proxy_protocol
+        || a.proxy_username != b.proxy_username
+        || a.proxy_password != b.proxy_password
+        || a.routing_mode != b.routing_mode
+        || a.dns_mode != b.dns_mode
+        || a.proxy_dns_protocol != b.proxy_dns_protocol
+        || a.proxy_dns_server != b.proxy_dns_server
+        || a.direct_dns_server != b.direct_dns_server
+        || a.bypass_private_ips != b.bypass_private_ips
+        || a.route_exclude_addresses != b.route_exclude_addresses
+        || a.block_quic_on_http != b.block_quic_on_http
+        || a.tun_interface_name != b.tun_interface_name
+        || a.excluded_core_processes != b.excluded_core_processes
+        || a.traffic_rules != b.traffic_rules
+        || a.rules != b.rules
+}
+
 impl Drop for SingBoxRunner {
     fn drop(&mut self) {
         self.stop();
@@ -562,5 +588,37 @@ HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-
     Name    REG_SZ    HelmXTun\n\
 ";
         assert_eq!(parse_reg_sz_value(reg, "Name").as_deref(), Some("HelmXTun"));
+    }
+
+    #[test]
+    fn is_dirty_ignores_ui_only_settings_and_detects_runtime_changes() {
+        let mut runner = SingBoxRunner::new();
+        let mut base = AppSettings::default();
+        base.proxy_host = "127.0.0.1".into();
+        base.proxy_port = 1080;
+        runner.active_settings = Some(base.clone());
+        runner.state = EngineState::Running {
+            pid: 1234,
+            core_path: PathBuf::from("sing-box"),
+        };
+
+        // UI-only changes must not mark TUN as pending restart.
+        let mut ui_only = base.clone();
+        ui_only.auto_check_updates = !base.auto_check_updates;
+        ui_only.close_behavior = crate::models::CloseBehavior::MinimizeToTray;
+        assert!(!runner.is_dirty(&ui_only));
+
+        // Credential, protocol, and rule changes must mark TUN as pending restart.
+        let mut auth_changed = base.clone();
+        auth_changed.proxy_password = "new".into();
+        assert!(runner.is_dirty(&auth_changed));
+
+        let mut proto_changed = base.clone();
+        proto_changed.proxy_protocol = crate::models::ProxyProtocol::Https;
+        assert!(runner.is_dirty(&proto_changed));
+
+        // Stopped runner is never dirty.
+        runner.state = EngineState::Stopped;
+        assert!(!runner.is_dirty(&auth_changed));
     }
 }

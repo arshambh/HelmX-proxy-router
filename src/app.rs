@@ -9,8 +9,9 @@ use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, LogEntry, LogLevel, SingBoxRunner};
 use crate::tray::TrayController;
 use crate::updater::{
-    APP_VERSION, ProxyConfig, UpdateCheckResult, UpdateEvent, UpdateTarget, is_newer_version,
-    spawn_helmx_update, spawn_sing_box_install, spawn_update_check,
+    APP_VERSION, ProxyConfig, ProxyTestResult, UpdateCheckResult, UpdateEvent, UpdateTarget,
+    is_newer_version, spawn_helmx_update, spawn_proxy_test, spawn_sing_box_install,
+    spawn_update_check,
 };
 use eframe::egui;
 #[cfg(windows)]
@@ -124,6 +125,9 @@ pub struct HelmXApp {
     status_message: Option<(String, bool)>,
     port_text: String,
     show_proxy_password: bool,
+    proxy_test_rx: Option<Receiver<Result<ProxyTestResult, String>>>,
+    testing_proxy: bool,
+    proxy_test_result: Option<Result<ProxyTestResult, String>>,
     manual_rule_text: String,
     excluded_input: String,
     process_search: String,
@@ -193,6 +197,9 @@ impl HelmXApp {
             status_message: None,
             port_text,
             show_proxy_password: false,
+            proxy_test_rx: None,
+            testing_proxy: false,
+            proxy_test_result: None,
             manual_rule_text: String::new(),
             excluded_input: String::new(),
             process_search: String::new(),
@@ -229,6 +236,57 @@ impl HelmXApp {
             username: self.settings.proxy_username.clone(),
             password: self.settings.proxy_password.clone(),
         }
+    }
+
+    fn start_proxy_test(&mut self, ctx: egui::Context) {
+        if self.testing_proxy {
+            return;
+        }
+        if self.validate_proxy_input().is_err() {
+            return;
+        }
+        self.testing_proxy = true;
+        self.proxy_test_result = None;
+        self.proxy_test_rx = Some(spawn_proxy_test(self.proxy_config(), ctx));
+    }
+
+    fn poll_proxy_test(&mut self) {
+        let Some(rx) = self.proxy_test_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.testing_proxy = false;
+                self.proxy_test_rx = None;
+                match &result {
+                    Ok(res) => {
+                        let ip_part = res
+                            .exit_ip
+                            .as_deref()
+                            .map(|ip| format!(" · Exit IP: {ip}"))
+                            .unwrap_or_default();
+                        self.status_message = Some((
+                            format!("Proxy OK · {} ms{ip_part}", res.latency_ms),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        self.status_message =
+                            Some((format!("Proxy test failed: {err}"), true));
+                    }
+                }
+                self.proxy_test_result = Some(result);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.testing_proxy = false;
+                self.proxy_test_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn clear_proxy_test(&mut self) {
+        self.proxy_test_result = None;
     }
 
     fn start_update_check(&mut self, ctx: egui::Context) {
@@ -599,6 +657,30 @@ impl HelmXApp {
                             egui::Color32::from_rgb(76, 209, 128),
                             format!("● Running (PID {pid})"),
                         );
+                        if self.runner.is_dirty(&self.settings) {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(egui::Color32::from_rgb(66, 48, 12))
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    egui::Color32::from_rgb(245, 190, 75),
+                                ))
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .corner_radius(egui::CornerRadius::same(4))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new("● Pending Changes")
+                                                .color(egui::Color32::from_rgb(252, 211, 77))
+                                                .small(),
+                                        )
+                                        .sense(egui::Sense::hover()),
+                                    )
+                                    .on_hover_text(
+                                        "Settings or rules changed since TUN started. Click Apply & Restart to activate them.",
+                                    );
+                                });
+                        }
                     }
                     EngineState::Stopped => {
                         ui.colored_label(egui::Color32::GRAY, "● Stopped");
@@ -623,7 +705,17 @@ impl HelmXApp {
                             self.status_message = Some(("TUN stopped.".to_string(), false));
                         }
                         if self.runner.is_dirty(&self.settings)
-                            && ui.button("Apply & Restart").clicked()
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Apply & Restart")
+                                            .color(egui::Color32::from_rgb(20, 16, 4))
+                                            .strong(),
+                                    )
+                                    .fill(egui::Color32::from_rgb(245, 190, 75)),
+                                )
+                                .on_hover_text("Apply pending changes and restart sing-box TUN")
+                                .clicked()
                             && self.validate_proxy_input().is_ok()
                         {
                             self.persist();
@@ -745,6 +837,7 @@ impl HelmXApp {
                             )
                             .changed()
                         {
+                            self.clear_proxy_test();
                             self.persist();
                         }
                         if ui
@@ -755,6 +848,7 @@ impl HelmXApp {
                             )
                             .changed()
                         {
+                            self.clear_proxy_test();
                             self.persist();
                         }
                         if ui
@@ -765,6 +859,7 @@ impl HelmXApp {
                             )
                             .changed()
                         {
+                            self.clear_proxy_test();
                             self.persist();
                         }
                     });
@@ -775,6 +870,7 @@ impl HelmXApp {
                         .desired_width(120.0),
                 );
                 if host_resp.changed() {
+                    self.clear_proxy_test();
                     self.persist();
                 }
                 ui.label(":");
@@ -786,6 +882,7 @@ impl HelmXApp {
                 if port_resp.changed() {
                     let trimmed = self.port_text.trim();
                     self.settings.proxy_port = trimmed.parse::<u16>().unwrap_or(0);
+                    self.clear_proxy_test();
                     self.persist();
                 }
 
@@ -800,6 +897,19 @@ impl HelmXApp {
                     .clicked()
                 {
                     self.active_tab = Tab::Settings;
+                }
+
+                let test_label = if self.testing_proxy {
+                    "Testing..."
+                } else {
+                    "Test"
+                };
+                if ui
+                    .add_enabled(!self.testing_proxy, egui::Button::new(test_label).small())
+                    .on_hover_text("Check proxy connectivity, latency, and exit IP")
+                    .clicked()
+                {
+                    self.start_proxy_test(ui.ctx().clone());
                 }
 
                 ui.separator();
@@ -825,6 +935,46 @@ impl HelmXApp {
                     self.persist();
                 }
             });
+
+            if let Some(result) = self.proxy_test_result.clone() {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    match result {
+                        Ok(res) => {
+                            let ip_part = res
+                                .exit_ip
+                                .as_deref()
+                                .map(|ip| format!(" · Exit IP: {ip}"))
+                                .unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "✓ Proxy OK · {} ms{ip_part}",
+                                        res.latency_ms
+                                    ))
+                                    .color(egui::Color32::from_rgb(76, 209, 128))
+                                    .small(),
+                                )
+                                .wrap(),
+                            )
+                            .on_hover_text(format!("Tested via {}", res.endpoint));
+                        }
+                        Err(err) => {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("✗ Proxy test failed: {err}"))
+                                        .color(egui::Color32::from_rgb(240, 98, 98))
+                                        .small(),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                    if ui.small_button("Dismiss").clicked() {
+                        self.clear_proxy_test();
+                    }
+                });
+            }
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1231,6 +1381,7 @@ impl HelmXApp {
                     )
                     .changed()
                 {
+                    self.clear_proxy_test();
                     changed = true;
                 }
             });
@@ -1245,6 +1396,7 @@ impl HelmXApp {
                     )
                     .changed()
                 {
+                    self.clear_proxy_test();
                     changed = true;
                 }
                 let toggle_label = if self.show_proxy_password {
@@ -1265,6 +1417,7 @@ impl HelmXApp {
                     self.settings.proxy_username.clear();
                     self.settings.proxy_password.clear();
                     self.show_proxy_password = false;
+                    self.clear_proxy_test();
                     changed = true;
                 }
             });
@@ -2082,6 +2235,7 @@ impl eframe::App for HelmXApp {
         }
 
         self.poll_updates(ui.ctx());
+        self.poll_proxy_test();
 
         let tray_tip = match self.runner.state() {
             EngineState::Running { pid, .. } => format!("HelmX - Running (PID {pid})"),

@@ -10,17 +10,14 @@
 
 ```mermaid
 flowchart LR
-    P1["فاز 1: Quick Wins<br/>Test Proxy<br/>Pending Changes"]
     P2["فاز 2: مدیریت و بکاپ<br/>Import/Export · Profiles<br/>جستجو و فیلتر رول‌ها"]
     P3["فاز 3: قدرت Proxifier<br/>Live Connections · Speed<br/>Quick Rule از لاگ"]
     P4["فاز 4: شبکه پیشرفته<br/>Multi-Proxy · Rule-Set (.srs)<br/>TUN/IPv6 · Kill Switch · Tray"]
-    P1 --> P2 --> P3 --> P4
+    P2 --> P3 --> P4
 ```
 
 | فاز | فیچر | اولویت | فایل‌های اصلی درگیر |
 |---|---|---|---|
-| **فاز 1** | Test Proxy & Exit IP Check | بالا | `src/updater.rs` (یا ماژول جدید `src/proxy_check.rs`), `src/app.rs` |
-| **فاز 1** | نشانگر تغییرات اعمال‌نشده (Pending Changes) | بالا | `src/app.rs` |
 | **فاز 2** | Import / Export تنظیمات و رول‌ها | متوسط | `src/models.rs`, `src/app.rs` |
 | **فاز 2** | پروفایل‌های چندگانه (Profiles) | متوسط | `src/models.rs`, `src/app.rs` |
 | **فاز 2** | جستجو/فیلتر و جابه‌جایی سریع رول‌ها | متوسط | `src/app.rs` |
@@ -35,20 +32,6 @@ flowchart LR
 ---
 
 ## جزئیات فیچرهای باقی‌مانده
-
-### فاز 1 — Quick Wins (تکمیل‌کننده تجربه پایه)
-
-#### 1.1 تست اتصال پروکسی و بررسی IP خروجی (`Test Proxy`)
-- **هدف:** اطمینان از سلامت پروکسی قبل از استارت TUN.
-- **طراحی:** استفاده از `ureq` + `NativeTls` + `ProxyConfig` (شامل username/password) روی یک thread جدا با تایم‌اوت حدود `6s` و نمایش نتیجه (`OK · 142 ms · Exit IP: x.x.x.x` یا پیام خطای واضح).
-- **فایل‌ها:** `src/updater.rs`, `src/app.rs`.
-
-#### 1.2 نشانگر تغییرات اعمال‌نشده (`Pending Changes`)
-- **هدف:** آگاهی کاربر از تفاوت تنظیمات ذخیره‌شده با کانفیگ در حال اجرای `sing-box`.
-- **طراحی:** نگهداری snapshot از `AppSettings` هنگام آخرین `start`/`restart` موفق و نمایش بج زرد `Pending Changes` + هایلایت `Apply & Restart` وقتی TUN فعال است.
-- **فایل‌ها:** `src/app.rs`.
-
----
 
 ### فاز 2 — مدیریت قوانین، بکاپ و بهره‌وری
 
