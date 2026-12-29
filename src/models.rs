@@ -20,6 +20,7 @@ impl Default for RoutingMode {
 pub enum ProxyProtocol {
     Socks5,
     Http,
+    Https,
 }
 
 impl Default for ProxyProtocol {
@@ -176,6 +177,8 @@ pub struct AppSettings {
     pub proxy_host: String,
     pub proxy_port: u16,
     pub proxy_protocol: ProxyProtocol,
+    pub proxy_username: String,
+    pub proxy_password: String,
     pub routing_mode: RoutingMode,
     pub dns_mode: DnsMode,
     pub proxy_dns_protocol: ProxyDnsProtocol,
@@ -194,12 +197,20 @@ pub struct AppSettings {
     pub rules: Vec<ProcessRule>,
 }
 
+impl AppSettings {
+    pub fn has_proxy_auth(&self) -> bool {
+        !self.proxy_username.trim().is_empty() || !self.proxy_password.is_empty()
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             proxy_host: String::new(),
             proxy_port: 0,
             proxy_protocol: ProxyProtocol::Socks5,
+            proxy_username: String::new(),
+            proxy_password: String::new(),
             routing_mode: RoutingMode::Whitelist,
             dns_mode: DnsMode::Proxy,
             proxy_dns_protocol: ProxyDnsProtocol::Doh,

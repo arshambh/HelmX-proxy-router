@@ -58,6 +58,21 @@ pub struct ProxyConfig {
     pub host: String,
     pub port: u16,
     pub protocol: ProxyProtocol,
+    pub username: String,
+    pub password: String,
+}
+
+fn percent_encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if is_unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 impl ProxyConfig {
@@ -69,8 +84,25 @@ impl ProxyConfig {
         let scheme = match self.protocol {
             ProxyProtocol::Socks5 => "socks5h",
             ProxyProtocol::Http => "http",
+            ProxyProtocol::Https => "https",
         };
-        Some(format!("{scheme}://{host}:{}", self.port))
+        let user = self.username.trim();
+        if user.is_empty() {
+            if !self.password.is_empty() {
+                return None;
+            }
+            return Some(format!("{scheme}://{host}:{}", self.port));
+        }
+        let enc_user = percent_encode_userinfo(user);
+        if self.password.is_empty() {
+            Some(format!("{scheme}://{enc_user}@{host}:{}", self.port))
+        } else {
+            let enc_pass = percent_encode_userinfo(&self.password);
+            Some(format!(
+                "{scheme}://{enc_user}:{enc_pass}@{host}:{}",
+                self.port
+            ))
+        }
     }
 }
 
@@ -188,7 +220,9 @@ fn build_agent(proxy_url: Option<&str>, timeout_secs: u64) -> Result<ureq::Agent
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .user_agent(format!("HelmX/{APP_VERSION}"));
     if let Some(url) = proxy_url {
-        let proxy = ureq::Proxy::new(url).map_err(|e| format!("Invalid proxy URL '{url}': {e}"))?;
+        // Avoid including raw proxy URLs (which may contain credentials) in error messages.
+        let proxy =
+            ureq::Proxy::new(url).map_err(|_| "Invalid proxy URL or authentication settings.".to_string())?;
         cfg = cfg.proxy(Some(proxy));
     }
     Ok(cfg.build().into())
@@ -702,5 +736,58 @@ mod tests {
     fn agent_uses_native_tls_provider() {
         let agent = build_agent(None, 5).expect("agent should build with NativeTls");
         assert_eq!(agent.config().tls_config().provider(), ureq::tls::TlsProvider::NativeTls);
+    }
+
+    #[test]
+    fn proxy_url_handles_auth_and_percent_encodes_special_chars() {
+        let base = ProxyConfig {
+            host: "127.0.0.1".into(),
+            port: 1080,
+            protocol: ProxyProtocol::Socks5,
+            username: String::new(),
+            password: String::new(),
+        };
+        assert_eq!(
+            base.proxy_url().as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+
+        let user_only = ProxyConfig {
+            username: "  alice  ".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            user_only.proxy_url().as_deref(),
+            Some("socks5h://alice@127.0.0.1:1080")
+        );
+
+        let with_special = ProxyConfig {
+            protocol: ProxyProtocol::Http,
+            username: "user@corp".into(),
+            password: "p:a/s%s w+d".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            with_special.proxy_url().as_deref(),
+            Some("http://user%40corp:p%3Aa%2Fs%25s%20w%2Bd@127.0.0.1:1080")
+        );
+
+        // Password without username should not emit malformed URL.
+        let pass_only = ProxyConfig {
+            password: "secret".into(),
+            ..base.clone()
+        };
+        assert_eq!(pass_only.proxy_url(), None);
+
+        // HTTPS proxy URL builds cleanly and is accepted by ureq::Proxy.
+        let https_proxy = ProxyConfig {
+            protocol: ProxyProtocol::Https,
+            username: "alice".into(),
+            password: "secret".into(),
+            ..base
+        };
+        let https_url = https_proxy.proxy_url().expect("https proxy url");
+        assert_eq!(https_url, "https://alice:secret@127.0.0.1:1080");
+        assert!(build_agent(Some(&https_url), 5).is_ok());
     }
 }

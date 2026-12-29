@@ -123,6 +123,7 @@ pub struct HelmXApp {
     active_tab: Tab,
     status_message: Option<(String, bool)>,
     port_text: String,
+    show_proxy_password: bool,
     manual_rule_text: String,
     excluded_input: String,
     process_search: String,
@@ -191,6 +192,7 @@ impl HelmXApp {
             active_tab: Tab::Rules,
             status_message: None,
             port_text,
+            show_proxy_password: false,
             manual_rule_text: String::new(),
             excluded_input: String::new(),
             process_search: String::new(),
@@ -224,6 +226,8 @@ impl HelmXApp {
             host: self.settings.proxy_host.clone(),
             port: self.settings.proxy_port,
             protocol: self.settings.proxy_protocol,
+            username: self.settings.proxy_username.clone(),
+            password: self.settings.proxy_password.clone(),
         }
     }
 
@@ -400,6 +404,12 @@ impl HelmXApp {
         }
         self.settings.proxy_host = host.to_string();
         self.settings.proxy_port = port_parsed.unwrap();
+        if !self.settings.proxy_password.is_empty() && self.settings.proxy_username.trim().is_empty()
+        {
+            let msg = "Proxy username is required when proxy password is set.".to_string();
+            self.status_message = Some((msg.clone(), true));
+            return Err(msg);
+        }
         Ok(())
     }
 
@@ -721,6 +731,7 @@ impl HelmXApp {
                 let proto_label = match self.settings.proxy_protocol {
                     ProxyProtocol::Socks5 => "SOCKS5",
                     ProxyProtocol::Http => "HTTP",
+                    ProxyProtocol::Https => "HTTPS",
                 };
                 egui::ComboBox::from_id_salt("proto_combo")
                     .selected_text(proto_label)
@@ -746,6 +757,16 @@ impl HelmXApp {
                         {
                             self.persist();
                         }
+                        if ui
+                            .selectable_value(
+                                &mut self.settings.proxy_protocol,
+                                ProxyProtocol::Https,
+                                "HTTPS",
+                            )
+                            .changed()
+                        {
+                            self.persist();
+                        }
                     });
 
                 let host_resp = ui.add(
@@ -766,6 +787,19 @@ impl HelmXApp {
                     let trimmed = self.port_text.trim();
                     self.settings.proxy_port = trimmed.parse::<u16>().unwrap_or(0);
                     self.persist();
+                }
+
+                let auth_label = if self.settings.has_proxy_auth() {
+                    "Auth ✓"
+                } else {
+                    "Auth"
+                };
+                if ui
+                    .small_button(auth_label)
+                    .on_hover_text("Configure optional proxy username & password in Settings")
+                    .clicked()
+                {
+                    self.active_tab = Tab::Settings;
                 }
 
                 ui.separator();
@@ -1185,6 +1219,80 @@ impl HelmXApp {
 
             ui.add_space(12.0);
             ui.separator();
+            ui.heading("Proxy Authentication (Optional)");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Username:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.proxy_username)
+                            .hint_text("Optional")
+                            .desired_width(180.0),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Password:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.proxy_password)
+                            .password(!self.show_proxy_password)
+                            .hint_text("Optional")
+                            .desired_width(180.0),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                let toggle_label = if self.show_proxy_password {
+                    "Hide"
+                } else {
+                    "Show"
+                };
+                if ui.small_button(toggle_label).clicked() {
+                    self.show_proxy_password = !self.show_proxy_password;
+                }
+                if ui
+                    .add_enabled(
+                        self.settings.has_proxy_auth(),
+                        egui::Button::new("Clear").small(),
+                    )
+                    .clicked()
+                {
+                    self.settings.proxy_username.clear();
+                    self.settings.proxy_password.clear();
+                    self.show_proxy_password = false;
+                    changed = true;
+                }
+            });
+            if !self.settings.proxy_password.is_empty()
+                && self.settings.proxy_username.trim().is_empty()
+            {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Username is required when a password is set.")
+                            .color(egui::Color32::from_rgb(240, 98, 98))
+                            .small(),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Stored locally in config/rules.json (gitignored). If TUN is running, click Apply & Restart after changing credentials.",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                )
+                .wrap(),
+            );
+
+            ui.add_space(12.0);
+            ui.separator();
             ui.heading("TUN & DNS");
             ui.add_space(6.0);
 
@@ -1332,7 +1440,7 @@ impl HelmXApp {
             if ui
                 .checkbox(
                     &mut self.settings.block_quic_on_http,
-                    "Reject UDP/443 (QUIC) for proxied traffic when using HTTP proxy",
+                    "Reject UDP/443 (QUIC) for proxied traffic when using HTTP/HTTPS proxy",
                 )
                 .changed()
             {

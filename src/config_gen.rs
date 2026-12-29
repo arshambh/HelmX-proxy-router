@@ -569,7 +569,13 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
     // Always guard against sing-box looping back into itself.
     excluded.insert(sing_box_binary_name().to_string());
 
-    let proxy_outbound = match settings.proxy_protocol {
+    let proxy_user = settings.proxy_username.trim();
+    let proxy_pass = settings.proxy_password.as_str();
+    if !proxy_pass.is_empty() && proxy_user.is_empty() {
+        return Err("Proxy username is required when proxy password is set.".to_string());
+    }
+
+    let mut proxy_outbound = match settings.proxy_protocol {
         ProxyProtocol::Socks5 => json!({
             "type": "socks",
             "tag": "proxy-out",
@@ -589,7 +595,27 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
             "tcp_keep_alive": "30s",
             "tcp_keep_alive_interval": "10s"
         }),
+        ProxyProtocol::Https => json!({
+            "type": "http",
+            "tag": "proxy-out",
+            "server": host,
+            "server_port": settings.proxy_port,
+            "tls": {
+                "enabled": true
+            },
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
+        }),
     };
+    if !proxy_user.is_empty()
+        && let Some(obj) = proxy_outbound.as_object_mut()
+    {
+        obj.insert("username".into(), json!(proxy_user));
+        if !proxy_pass.is_empty() {
+            obj.insert("password".into(), json!(proxy_pass));
+        }
+    }
 
     let direct_servers_parsed = parse_dns_servers(&settings.direct_dns_server)?;
     let mut direct_dns_tags: Vec<String> = Vec::with_capacity(direct_servers_parsed.len());
@@ -713,7 +739,11 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
 
     let route_final = match settings.routing_mode {
         RoutingMode::Whitelist => {
-            if settings.proxy_protocol == ProxyProtocol::Http && settings.block_quic_on_http {
+            if matches!(
+                settings.proxy_protocol,
+                ProxyProtocol::Http | ProxyProtocol::Https
+            ) && settings.block_quic_on_http
+            {
                 if !names_vec.is_empty() {
                     route_rules.push(json!({
                         "process_name": names_vec.clone(),
@@ -758,7 +788,11 @@ pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String>
                     "outbound": "direct-out"
                 }));
             }
-            if settings.proxy_protocol == ProxyProtocol::Http && settings.block_quic_on_http {
+            if matches!(
+                settings.proxy_protocol,
+                ProxyProtocol::Http | ProxyProtocol::Https
+            ) && settings.block_quic_on_http
+            {
                 route_rules.push(json!({
                     "network": "udp",
                     "port": 443,
@@ -1357,5 +1391,68 @@ mod tests {
 
         settings.route_exclude_addresses = "0.0.0.0/0".into();
         assert!(generate_singbox_config(&settings).is_err());
+    }
+
+    #[test]
+    fn socks5_and_http_outbounds_include_auth_only_when_configured() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+
+        // Without auth: credential keys must be omitted.
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let out = &val["outbounds"][1];
+        assert!(out.get("username").is_none());
+        assert!(out.get("password").is_none());
+
+        // SOCKS5 with username & password (preserve leading/trailing spaces in password).
+        settings.proxy_username = "  alice  ".into();
+        settings.proxy_password = " p@ss:1 ".into();
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let out = &val["outbounds"][1];
+        assert_eq!(out["type"], "socks");
+        assert_eq!(out["username"], "alice");
+        assert_eq!(out["password"], " p@ss:1 ");
+
+        // HTTP with username & password.
+        settings.proxy_protocol = ProxyProtocol::Http;
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let out = &val["outbounds"][1];
+        assert_eq!(out["type"], "http");
+        assert!(out.get("tls").is_none());
+        assert_eq!(out["username"], "alice");
+        assert_eq!(out["password"], " p@ss:1 ");
+
+        // HTTPS with username & password enables TLS and rejects UDP/443 QUIC when configured.
+        settings.proxy_protocol = ProxyProtocol::Https;
+        settings.routing_mode = RoutingMode::Blacklist;
+        settings.block_quic_on_http = true;
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let out = &val["outbounds"][1];
+        assert_eq!(out["type"], "http");
+        assert_eq!(out["tls"]["enabled"], true);
+        assert_eq!(out["username"], "alice");
+        assert_eq!(out["password"], " p@ss:1 ");
+        assert!(
+            val["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["network"] == "udp" && r["port"] == 443 && r["action"] == "reject")
+        );
+        settings.routing_mode = RoutingMode::Whitelist;
+
+        // Username-only omits empty password.
+        settings.proxy_password = String::new();
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let out = &val["outbounds"][1];
+        assert_eq!(out["username"], "alice");
+        assert!(out.get("password").is_none());
+
+        // Password without username must fail validation.
+        settings.proxy_username = "   ".into();
+        settings.proxy_password = "secret".into();
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("username"));
     }
 }
