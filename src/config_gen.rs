@@ -182,7 +182,7 @@ fn parse_route_exclude_addresses(raw: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Validates and compiles a single Proxifier-style `TrafficRule` into a sing-box route rule.
+/// Validates and compiles a single `TrafficRule` into a sing-box route rule.
 pub fn validate_traffic_rule(rule: &TrafficRule) -> Result<(), String> {
     let label = if rule.name.trim().is_empty() {
         "Unnamed rule"
@@ -688,7 +688,7 @@ pub fn generate_singbox_config_with_api(
         }));
     }
 
-    // Proxifier-style Host/Port/App/Protocol rules (evaluated top-to-bottom, higher priority than process list).
+    // Host/Port/App/Protocol rules (evaluated top-to-bottom, higher priority than process list).
     // Seed `tun-in.route_exclude_address` with explicit Settings entries first, then also mirror
     // pure IP-level leading Direct rules (no apps, no ports, protocol=Any) so the OS bypasses TUN
     // completely. Stop mirroring once any enabled Proxy/Block rule is encountered so top-to-bottom

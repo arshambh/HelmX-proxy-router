@@ -116,7 +116,7 @@ impl Default for RuleProtocol {
     }
 }
 
-/// Proxifier-style rule matching applications, target hosts, ports, and protocol.
+/// Traffic rule matching applications, target hosts, ports, and protocol.
 /// Empty matcher strings match "Any". Evaluated top-to-bottom (first match wins).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

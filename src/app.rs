@@ -21,6 +21,7 @@ use crate::updater::{
 use eframe::egui;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -174,6 +175,7 @@ pub struct HelmXApp {
     connections_paused: bool,
     connections_search: String,
     connections_filter: ConnectionsFilter,
+    connections_pinned_process: Option<String>,
     // Update state
     first_frame_at: Option<Instant>,
     startup_checks_done: bool,
@@ -186,7 +188,7 @@ pub struct HelmXApp {
     dismissed_helmx_banner: bool,
     dismissed_sing_box_banner: bool,
     restart_tun_after_sb_update: bool,
-    // Proxifier-style Host/Port rule editor dialog
+    // Host/Port rule editor dialog
     editing_rule_idx: Option<Option<usize>>,
     draft_rule: TrafficRule,
     draft_rule_error: Option<String>,
@@ -258,6 +260,7 @@ impl HelmXApp {
             connections_paused: false,
             connections_search: String::new(),
             connections_filter: ConnectionsFilter::All,
+            connections_pinned_process: None,
             first_frame_at: None,
             startup_checks_done: false,
             sing_box_version: None,
@@ -2276,13 +2279,53 @@ impl HelmXApp {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        let process_counts =
+            collect_connection_process_counts(&self.connections_snapshot.connections);
+        ui.horizontal_wrapped(|ui| {
             ui.label("Search:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.connections_search)
                     .hint_text("Process, host, port, or rule...")
-                    .desired_width(240.0),
+                    .desired_width(210.0),
             );
+            ui.label("Process:");
+            let proc_selected = match self.connections_pinned_process.as_deref() {
+                Some(pinned) => truncate_middle(pinned, 20),
+                None => "All".to_string(),
+            };
+            let proc_combo = egui::ComboBox::from_id_salt("connections_process_filter")
+                .selected_text(proc_selected)
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.connections_pinned_process.is_none(), "All processes")
+                        .clicked()
+                    {
+                        self.connections_pinned_process = None;
+                    }
+                    if let Some(pinned) = self.connections_pinned_process.clone()
+                        && !process_counts
+                            .iter()
+                            .any(|(name, _)| name.eq_ignore_ascii_case(&pinned))
+                    {
+                        let _ = ui.selectable_label(true, format!("{pinned} (0)"));
+                    }
+                    for (name, count) in &process_counts {
+                        let is_selected = self
+                            .connections_pinned_process
+                            .as_deref()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(name));
+                        if ui
+                            .selectable_label(is_selected, format!("{name} ({count})"))
+                            .clicked()
+                        {
+                            self.connections_pinned_process = Some(name.clone());
+                        }
+                    }
+                });
+            if let Some(pinned) = self.connections_pinned_process.as_deref() {
+                proc_combo.response.on_hover_text(pinned);
+            }
             let filter_label = match self.connections_filter {
                 ConnectionsFilter::All => "All",
                 ConnectionsFilter::Proxy => "Proxy",
@@ -2305,11 +2348,13 @@ impl HelmXApp {
                     );
                 });
             if (!self.connections_search.is_empty()
-                || self.connections_filter != ConnectionsFilter::All)
+                || self.connections_filter != ConnectionsFilter::All
+                || self.connections_pinned_process.is_some())
                 && ui.small_button("Clear").clicked()
             {
                 self.connections_search.clear();
                 self.connections_filter = ConnectionsFilter::All;
+                self.connections_pinned_process = None;
             }
         });
 
@@ -2325,44 +2370,88 @@ impl HelmXApp {
             );
         }
 
-        ui.add_space(6.0);
-        ui.separator();
-
         let query = self.connections_search.trim().to_lowercase();
         let filtered: Vec<LiveConnection> = self
             .connections_snapshot
             .connections
             .iter()
             .filter(|c| {
-                let ob = c.outbound.to_ascii_lowercase();
-                let filter_ok = match self.connections_filter {
-                    ConnectionsFilter::All => true,
-                    ConnectionsFilter::Proxy => ob.contains("proxy"),
-                    ConnectionsFilter::Direct => ob.contains("direct"),
-                };
-                if !filter_ok {
-                    return false;
-                }
-                if query.is_empty() {
-                    return true;
-                }
-                c.process_name.to_lowercase().contains(&query)
-                    || c.destination.to_lowercase().contains(&query)
-                    || c.rule.to_lowercase().contains(&query)
-                    || ob.contains(&query)
-                    || c.network.to_lowercase().contains(&query)
+                matches_connection_filter(
+                    c,
+                    self.connections_pinned_process.as_deref(),
+                    self.connections_filter,
+                    &query,
+                )
             })
             .cloned()
             .collect();
 
+        let mut unlock_clicked = false;
+        if let Some(pinned) = self.connections_pinned_process.as_deref() {
+            let locked_up_speed: f64 = filtered.iter().map(|c| c.upload_speed).sum();
+            let locked_down_speed: f64 = filtered.iter().map(|c| c.download_speed).sum();
+            let locked_up_total: u64 = filtered.iter().map(|c| c.upload).sum();
+            let locked_down_total: u64 = filtered.iter().map(|c| c.download).sum();
+            let accent = if filtered.is_empty() {
+                egui::Color32::from_rgb(245, 190, 75)
+            } else {
+                egui::Color32::from_rgb(56, 189, 248)
+            };
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format!("● Locked: {pinned}")).strong().color(accent));
+                ui.label(format!("· {} active", filtered.len()));
+                ui.monospace(format!(
+                    "· ↑ {} ({})  ↓ {} ({})",
+                    format_rate(locked_up_speed),
+                    format_bytes(locked_up_total),
+                    format_rate(locked_down_speed),
+                    format_bytes(locked_down_total),
+                ));
+                if ui
+                    .small_button("Unlock")
+                    .on_hover_text("Show connections from all processes")
+                    .clicked()
+                {
+                    unlock_clicked = true;
+                }
+            });
+        }
+        if unlock_clicked {
+            self.connections_pinned_process = None;
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+
         if filtered.is_empty() {
             ui.add_space(12.0);
-            ui.label("No active connections match the current filter.");
+            if let Some(pinned) = self.connections_pinned_process.as_deref() {
+                let extra = if !query.is_empty() || self.connections_filter != ConnectionsFilter::All
+                {
+                    " matching the current filter"
+                } else {
+                    ""
+                };
+                let mut unlock_empty = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("No active connections for '{pinned}'{extra}."));
+                    if ui.small_button("Unlock").clicked() {
+                        unlock_empty = true;
+                    }
+                });
+                if unlock_empty {
+                    self.connections_pinned_process = None;
+                }
+            } else {
+                ui.label("No active connections match the current filter.");
+            }
             return;
         }
 
         let mut quick_rule_conn: Option<LiveConnection> = None;
         let mut close_id: Option<String> = None;
+        let mut toggle_lock_process: Option<String> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("connections_grid")
@@ -2385,11 +2474,43 @@ impl HelmXApp {
                         } else {
                             conn.process_name.as_str()
                         };
-                        let resp = ui.add(
-                            egui::Label::new(truncate_middle(proc_display, 22))
-                                .sense(egui::Sense::hover()),
-                        );
-                        if !conn.process_path.is_empty() {
+                        let is_locked_row = !conn.process_name.is_empty()
+                            && self
+                                .connections_pinned_process
+                                .as_deref()
+                                .is_some_and(|p| p.eq_ignore_ascii_case(&conn.process_name));
+                        let proc_text = if is_locked_row {
+                            egui::RichText::new(truncate_middle(proc_display, 22))
+                                .strong()
+                                .color(egui::Color32::from_rgb(56, 189, 248))
+                        } else {
+                            egui::RichText::new(truncate_middle(proc_display, 22))
+                        };
+                        let sense = if conn.process_name.is_empty() {
+                            egui::Sense::hover()
+                        } else {
+                            egui::Sense::click()
+                        };
+                        let mut resp = ui.add(egui::Label::new(proc_text).sense(sense));
+                        if !conn.process_name.is_empty() {
+                            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                toggle_lock_process = Some(conn.process_name.clone());
+                            }
+                            let action_hint = if is_locked_row {
+                                "Click to unlock"
+                            } else {
+                                "Click to lock on this process"
+                            };
+                            let path_owned = conn.process_path.clone();
+                            resp.on_hover_ui(move |ui| {
+                                ui.set_max_width(560.0);
+                                if !path_owned.is_empty() {
+                                    ui.monospace(&path_owned);
+                                }
+                                ui.small(action_hint);
+                            });
+                        } else if !conn.process_path.is_empty() {
                             resp.on_hover_ui(|ui| {
                                 ui.set_max_width(560.0);
                                 ui.monospace(&conn.process_path);
@@ -2428,6 +2549,22 @@ impl HelmXApp {
                             format_rate(conn.download_speed)
                         ));
                         ui.horizontal(|ui| {
+                            let lock_label = if is_locked_row { "Unlock" } else { "Lock" };
+                            let lock_tip = if is_locked_row {
+                                "Unlock this process and show all connections"
+                            } else {
+                                "Lock view to only show connections from this process"
+                            };
+                            if ui
+                                .add_enabled(
+                                    !conn.process_name.is_empty(),
+                                    egui::Button::new(lock_label).small(),
+                                )
+                                .on_hover_text(lock_tip)
+                                .clicked()
+                            {
+                                toggle_lock_process = Some(conn.process_name.clone());
+                            }
                             if ui
                                 .small_button("+ Rule")
                                 .on_hover_text("Create a Host & Port rule from this connection")
@@ -2448,6 +2585,17 @@ impl HelmXApp {
                 });
         });
 
+        if let Some(proc_name) = toggle_lock_process {
+            if self
+                .connections_pinned_process
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&proc_name))
+            {
+                self.connections_pinned_process = None;
+            } else {
+                self.connections_pinned_process = Some(proc_name);
+            }
+        }
         if let Some(conn) = quick_rule_conn {
             self.open_quick_rule_from_connection(&conn);
         }
@@ -2459,14 +2607,6 @@ impl HelmXApp {
     }
 
     fn render_traffic_rules_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new(
-                "Proxifier-style Host & Port rules evaluated top-to-bottom (first match wins). Takes priority over Process Rules.",
-            )
-            .color(egui::Color32::LIGHT_GRAY),
-        );
-        ui.add_space(8.0);
-
         ui.horizontal(|ui| {
             if ui.button("+ New Rule").clicked() {
                 self.open_new_traffic_rule();
@@ -2994,9 +3134,119 @@ impl eframe::App for HelmXApp {
     }
 }
 
+fn collect_connection_process_counts(connections: &[LiveConnection]) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for conn in connections {
+        let name = conn.process_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_ascii_lowercase();
+        counts
+            .entry(key)
+            .and_modify(|(_, count)| *count += 1)
+            .or_insert_with(|| (name.to_string(), 1));
+    }
+    counts.into_values().collect()
+}
+
+fn matches_connection_filter(
+    conn: &LiveConnection,
+    pinned_process: Option<&str>,
+    outbound_filter: ConnectionsFilter,
+    query_lower: &str,
+) -> bool {
+    if let Some(pinned) = pinned_process
+        && !conn.process_name.eq_ignore_ascii_case(pinned)
+    {
+        return false;
+    }
+    let ob = conn.outbound.to_ascii_lowercase();
+    let filter_ok = match outbound_filter {
+        ConnectionsFilter::All => true,
+        ConnectionsFilter::Proxy => ob.contains("proxy"),
+        ConnectionsFilter::Direct => ob.contains("direct"),
+    };
+    if !filter_ok {
+        return false;
+    }
+    if query_lower.is_empty() {
+        return true;
+    }
+    conn.process_name.to_lowercase().contains(query_lower)
+        || conn.destination.to_lowercase().contains(query_lower)
+        || conn.rule.to_lowercase().contains(query_lower)
+        || ob.contains(query_lower)
+        || conn.network.to_lowercase().contains(query_lower)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_conn(id: &str, process_name: &str, dest: &str, outbound: &str) -> LiveConnection {
+        LiveConnection {
+            id: id.into(),
+            process_name: process_name.into(),
+            process_path: String::new(),
+            host: dest.into(),
+            port: "443".into(),
+            destination: format!("{dest}:443"),
+            network: "TCP".into(),
+            rule: String::new(),
+            outbound: outbound.into(),
+            upload: 0,
+            download: 0,
+            upload_speed: 0.0,
+            download_speed: 0.0,
+        }
+    }
+
+    #[test]
+    fn collect_connection_process_counts_groups_case_insensitively_and_sorts() {
+        let conns = vec![
+            sample_conn("1", "firefox.exe", "a.com", "proxy-out"),
+            sample_conn("2", "Code.exe", "b.com", "direct-out"),
+            sample_conn("3", "Firefox.exe", "c.com", "direct-out"),
+            sample_conn("4", "", "d.com", "direct-out"),
+        ];
+        assert_eq!(
+            collect_connection_process_counts(&conns),
+            vec![("Code.exe".to_string(), 1), ("firefox.exe".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn matches_connection_filter_respects_pinned_process_outbound_and_search() {
+        let ff_proxy = sample_conn("1", "firefox.exe", "example.com", "proxy-out");
+        let ff_direct = sample_conn("2", "Firefox.exe", "local.test", "direct-out");
+        let chrome_proxy = sample_conn("3", "chrome.exe", "example.com", "proxy-out");
+
+        assert!(matches_connection_filter(
+            &ff_proxy,
+            Some("FIREFOX.EXE"),
+            ConnectionsFilter::Proxy,
+            "example"
+        ));
+        assert!(!matches_connection_filter(
+            &ff_direct,
+            Some("firefox.exe"),
+            ConnectionsFilter::Proxy,
+            ""
+        ));
+        assert!(!matches_connection_filter(
+            &chrome_proxy,
+            Some("firefox.exe"),
+            ConnectionsFilter::All,
+            ""
+        ));
+        assert!(matches_connection_filter(
+            &chrome_proxy,
+            None,
+            ConnectionsFilter::Proxy,
+            "chrome"
+        ));
+    }
 
     #[test]
     fn process_matches_name_rule_case_insensitively() {
