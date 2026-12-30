@@ -4564,7 +4564,7 @@ impl HelmXApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label("Do you want to minimize HelmX to the Windows System Tray or exit completely?");
+                ui.label("Do you want to minimize HelmX to the System Tray or exit completely?");
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.remember_close_choice, "Remember my choice");
                 ui.add_space(10.0);
@@ -4576,7 +4576,7 @@ impl HelmXApp {
                         }
                         self.show_close_dialog = false;
                         self.remember_close_choice = false;
-                        self.tray.hide_main_window();
+                        self.tray.hide_main_window_ctx(ctx);
                     }
                     if ui.button("Exit").clicked() {
                         if self.remember_close_choice {
@@ -4666,6 +4666,7 @@ impl eframe::App for HelmXApp {
         self.poll_proxy_test();
         self.poll_rule_set_download(ui.ctx());
         self.poll_connections(ui.ctx());
+        self.tray.poll_events(ui.ctx());
 
         let tray_tip = match self.runner.state() {
             EngineState::Running { pid, .. } => format!("HelmX - Running (PID {pid})"),
@@ -4689,7 +4690,7 @@ impl eframe::App for HelmXApp {
                     }
                     CloseBehavior::MinimizeToTray => {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                        self.tray.hide_main_window();
+                        self.tray.hide_main_window_ctx(ui.ctx());
                         return;
                     }
                     CloseBehavior::Ask => {

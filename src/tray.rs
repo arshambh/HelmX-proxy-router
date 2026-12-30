@@ -100,6 +100,12 @@ mod imp {
             }
         }
 
+        pub fn hide_main_window_ctx(&self, _ctx: &eframe::egui::Context) {
+            self.hide_main_window();
+        }
+
+        pub fn poll_events(&self, _ctx: &eframe::egui::Context) {}
+
         /// Non-blocking tooltip update: stores text and posts a message to the tray thread.
         pub fn set_tooltip(&self, text: &str) {
             if let Ok(mut guard) = self.state.tooltip.lock() {
@@ -396,9 +402,148 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod imp {
-    /// Fallback stub on Linux/macOS where native Win32 tray integration is unavailable.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use eframe::egui;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+    pub struct TrayController {
+        tray: Option<TrayIcon>,
+        quit_requested: Arc<AtomicBool>,
+        pending_show: Arc<AtomicBool>,
+        last_tooltip: Mutex<String>,
+    }
+
+    fn load_tray_icon() -> Option<Icon> {
+        let png = include_bytes!("../assets/helmx.png");
+        let data = eframe::icon_data::from_png_bytes(png).ok()?;
+        Icon::from_rgba(data.rgba, data.width, data.height).ok()
+    }
+
+    impl TrayController {
+        pub fn is_supported() -> bool {
+            true
+        }
+
+        pub fn start(ctx: egui::Context, _main_hwnd: isize) -> Self {
+            let quit_requested = Arc::new(AtomicBool::new(false));
+            let pending_show = Arc::new(AtomicBool::new(false));
+
+            let menu = Menu::new();
+            let open_item = MenuItem::new("Open HelmX", true, None);
+            let exit_item = MenuItem::new("Exit", true, None);
+            let open_id = open_item.id().clone();
+            let exit_id = exit_item.id().clone();
+            let _ = menu.append(&open_item);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&exit_item);
+
+            let mut builder = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("HelmX - Stopped");
+            if let Some(icon) = load_tray_icon() {
+                builder = builder.with_icon(icon);
+            }
+            let tray = builder.build().ok();
+
+            if tray.is_some() {
+                let show_flag = Arc::clone(&pending_show);
+                let quit_flag = Arc::clone(&quit_requested);
+                let menu_ctx = ctx.clone();
+                MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+                    if event.id == open_id {
+                        show_flag.store(true, Ordering::SeqCst);
+                        menu_ctx.request_repaint();
+                    } else if event.id == exit_id {
+                        quit_flag.store(true, Ordering::SeqCst);
+                        menu_ctx.request_repaint();
+                    }
+                })));
+
+                let click_show = Arc::clone(&pending_show);
+                let click_ctx = ctx;
+                TrayIconEvent::set_event_handler(Some(move |event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        click_show.store(true, Ordering::SeqCst);
+                        click_ctx.request_repaint();
+                    }
+                    _ => {}
+                }));
+            }
+
+            Self {
+                tray,
+                quit_requested,
+                pending_show,
+                last_tooltip: Mutex::new("HelmX - Stopped".to_string()),
+            }
+        }
+
+        pub fn set_main_hwnd(&self, _main_hwnd: isize) {}
+
+        pub fn is_quit_requested(&self) -> bool {
+            self.quit_requested.load(Ordering::SeqCst)
+        }
+
+        pub fn hide_main_window_ctx(&self, ctx: &egui::Context) {
+            if self.tray.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+
+        pub fn poll_events(&self, ctx: &egui::Context) {
+            if self.pending_show.swap(false, Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            if self.quit_requested.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+
+        pub fn set_tooltip(&self, text: &str) {
+            if let Ok(mut guard) = self.last_tooltip.lock() {
+                if *guard == text {
+                    return;
+                }
+                *guard = text.to_string();
+            }
+            if let Some(tray) = &self.tray {
+                let _ = tray.set_tooltip(Some(text));
+            }
+        }
+
+        pub fn shutdown(&mut self) {
+            if self.tray.take().is_some() {
+                MenuEvent::set_event_handler(None);
+                TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
+            }
+        }
+    }
+
+    impl Drop for TrayController {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod imp {
+    /// Fallback stub on unsupported Unix platforms.
     pub struct TrayController;
 
     impl TrayController {
@@ -416,7 +561,9 @@ mod imp {
             false
         }
 
-        pub fn hide_main_window(&self) {}
+        pub fn hide_main_window_ctx(&self, _ctx: &eframe::egui::Context) {}
+
+        pub fn poll_events(&self, _ctx: &eframe::egui::Context) {}
 
         pub fn set_tooltip(&self, _text: &str) {}
 

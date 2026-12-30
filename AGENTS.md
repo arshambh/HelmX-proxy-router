@@ -5,7 +5,7 @@
 - **Language & Edition:** Rust (`edition = "2024"`, cross-platform: Windows `x86_64`, Linux `x86_64`, macOS `arm64`/`x86_64`)
 - **UI Framework:** `eframe` / `egui` (`0.38.1`) — English-only, native desktop, no WebView2 or .NET runtime required
 - **Core Engine:** `sing-box` (`v1.14.11`, located in `core/sing-box[.exe]`, on `PATH`, or auto-downloaded on startup when missing)
-- **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd` (`0.18.0`), `raw-window-handle` (`0.6.2`), `ureq` (`3.6.1`, `native-tls`, `socks-proxy`, `json`, `gzip`), `zip` (`9.10.1`, `deflate-flate2`), `tar` (`0.4.47`), `flate2` (`1.1.11`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`)
+- **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd` (`0.18.0`), `raw-window-handle` (`0.6.2`), `ureq` (`3.6.1`, `native-tls`, `socks-proxy`, `json`, `gzip`), `zip` (`9.10.1`, `deflate-flate2`), `tar` (`0.4.47`), `flate2` (`1.1.11`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`); Linux/macOS: `tray-icon` (`0.29.0`, `ksni` on Linux, `default-features = false` on macOS)
 - **Goal:** Lightweight cross-platform rule-based proxy router creating a `sing-box` TUN interface (`HelmXTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routing traffic to a user-configured upstream proxy (SOCKS5, HTTP, or HTTPS, with optional username/password auth; **no hardcoded default IP/port** — saved in `config/rules.json` and validated before start).
 
 ## 2. Folder Structure
@@ -39,7 +39,7 @@ HelmX/
     job_object.rs            # Windows Job Object (KILL_ON_JOB_CLOSE) / Unix SIGTERM teardown + elevation check
     process_list.rs          # Running process enumeration & grouping via sysinfo
     runner.rs                # sing-box check/start/stop/restart, loopback clash_api allocation, is_dirty() tracking, Wintun delay, ANSI stripping & LogEntry buffer
-    tray.rs                  # Native Win32 system tray (Shell_NotifyIconW) + non-Windows stub
+    tray.rs                  # Cross-platform system tray (Win32 Shell_NotifyIconW, Linux ksni & macOS NSStatusItem via tray-icon, Unix stub)
     updater.rs               # Semver & local rule-set update checks (NativeTls, ETag/Last-Modified), proxy test, rule-set downloads, sing-box auto-download & self-update
     app.rs                   # egui UI (Process Rules, Host & Port, Rule Sets, Running Processes, Connections, Settings, Logs)
   core/                      # Unversioned sing-box[.exe] + libcronet.dll (gitignored)
@@ -77,7 +77,9 @@ HelmX/
 - **Loop prevention (critical):** Always keep `sing-box[.exe]`, current executable (`HelmX[.exe]`), and any user-configured upstream proxy/VPN executables routed to `direct-out` *before* traffic and process rules. Keep `ip_is_private: true` → `direct-out` enabled by default.
 - **Never run two TUN adapters together:** Users must disable TUN and System Proxy inside their upstream VPN/proxy client.
 - **Release UAC manifest & icon:** `build.rs` uses `winresource` (under `#[cfg(windows)]`) to embed `assets/helmx.ico`, dynamic version info from `CARGO_PKG_VERSION`, and `requireAdministrator` for `release` builds (`asInvoker` for `debug`).
-- **System tray & startup visibility:** Main window **must** open visibly first. Obtain the Win32 `HWND` directly via `raw_window_handle::HasWindowHandle` on `CreationContext`/`Frame` (never call `EnumWindows` + `GetWindowTextW` across threads, which deadlocks against the tray thread). On close (`X`), check `settings.close_behavior` (`Ask` / `MinimizeToTray` / `Exit`); `Ask` shows a modal dialog with `Remember my choice`. `tray.rs` runs a dedicated Win32 thread with non-blocking `WM_UPDATE_TIP` tooltip updates and handles `TaskbarCreated`. Non-Windows builds use a clean stub (`TrayController::is_supported() == false`).
+- **System tray & startup visibility:** Main window **must** open visibly first. Obtain the Win32 `HWND` directly via `raw_window_handle::HasWindowHandle` on `CreationContext`/`Frame` (never call `EnumWindows` + `GetWindowTextW` across threads, which deadlocks against the tray thread). On close (`X`), check `settings.close_behavior` (`Ask` / `MinimizeToTray` / `Exit`); `Ask` shows a modal dialog with `Remember my choice`.
+  - **Windows:** `tray.rs` runs a dedicated Win32 thread with non-blocking `WM_UPDATE_TIP` tooltip updates and handles `TaskbarCreated`.
+  - **Linux / macOS:** Uses `tray-icon` (`0.29.0`, `ksni` D-Bus backend on Linux to avoid GTK event-loop conflicts with `winit`; native `NSStatusItem` on macOS), with `MenuEvent::set_event_handler(Some(Arc::new(...)))` (`muda 0.22`) and `TrayIconEvent::set_event_handler`, polled via `tray.poll_events(ctx)` and hidden via `tray.hide_main_window_ctx(ctx)` (`ViewportCommand::Visible`/`Minimized`/`Focus`). Other Unix targets use a clean stub (`is_supported() == false`).
 - **Delayed startup update check:** Do **not** run `detect_sing_box_version` or spawn update checks in `HelmXApp::new`. Render frame 1 first, then after ~`300ms` trigger background `sing-box` auto-download (if missing) or update check (if `auto_check_updates` is enabled). Render update banners, progress bar (with percentage and byte counts), and errors at the **very top** of `header_panel`.
 - **Logs hygiene:** Always set `NO_COLOR=1` and run `strip_ansi()` on `sing-box` output. Parse into structured `LogEntry` (`timestamp`, `level`, `message`, `clean_line`) with buffer cap `2000`, level filters (`ERROR` / `WARN` / `INFO` / `DEBUG`) with counters, search filter, clipboard copy, and `.log`/`.txt` export.
 
@@ -138,7 +140,6 @@ HelmX/
     - `Rule Sets` provides one-click presets (`+ Iran Bypass (GeoSite + GeoIP)`, `+ Block Ads`), `Save` (Remote → local cache) / `Update` (cached Local with `source_url`, amber-highlighted when outdated), `Browse...` for local files, and `Check Config`.
     - `Settings & Exclusions` **TUN & DNS** exposes `Stack`, `MTU` (inline `1280..=9000` validation), `Log level`, `DNS strategy`, `Enable IPv6 on TUN`, and `Enable Kill Switch`.
     - **Outbound selectors & table labels:** `render_outbound_selector` displays human-readable names with `host:port` (`Auto-Failover (fastest working)` only when failover is active with ≥1 enabled extra proxy, `Main Proxy (host:port)`, `<name_or_id> (host:port)` — hiding `proxy-primary` when failover is off). `Host & Port` and `Rule Sets` tables display `Proxy`, `Proxy (Auto)`, `Proxy (Main)`, or `Proxy (<name_or_id>)`. `Process Rules` keeps its table compact (read-only `Match By` and optional `Outbound` label in `Whitelist` mode when extra proxies or non-empty `outbound_id` exist, plus `Edit`/`Del`), editing `Enabled`, `Process name`, `Match by`, `Path` (`Browse...`), and `Outbound` inside the `Edit Process Rule` modal (`render_process_rule_dialog`).
-    - Keep `src/tray.rs` Windows-only until CI installs Linux tray deps (`libayatana-appindicator3-dev` is not in `.github/workflows/release.yml`).
   - **Glyphs:** Stick to ASCII text labels and simple symbols already supported by `egui`'s default font (`●`, `✓`, `✗`, `×`, `↑`, `↓`, `—`, `…`, `⤒`, `⤓`) rather than color emojis.
 - **Cross-platform discipline:** Gate all Win32/Unix APIs with `#[cfg(windows)]` / `#[cfg(unix)]`. Never hardcode `.exe` extensions or `HelmXTun` outside `models.rs` helpers (`sing_box_binary_name()`, `default_tun_interface_name()`, `default_excluded_processes()`). On macOS, TUN interface names must match `utun[0-9]*`.
 - **Windows batch scripts:** Avoid unescaped `)` inside `if/else (...)` blocks (use flat `goto` labels) and use `set /p "_=Press Enter to close..."` so scripts close only on Enter. Keep `.bat` files `CRLF` ASCII and `.sh` files `LF` UTF-8 without BOM.
@@ -157,7 +158,8 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **49 tests**).
 
 - **GitHub Actions (`.github/workflows/release.yml`):**
-  - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, `sing_box_version`, `bundle_sing_box`, and `create_release`.
+  - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, optional `sing_box_version` override (defaults to `""` to auto-detect the latest `SagerNet/sing-box` release via GitHub API with `GH_TOKEN`, retries, and `jq`), `bundle_sing_box`, and `create_release`.
+  - Linux runner installs `libayatana-appindicator3-dev` alongside GTK/X11/Wayland dev libraries (also in `setup-linux.sh`).
   - Always set `env: GIT_DEFAULT_HASH: sha256` because the GitHub repository uses **`object-format=sha256`**.
   - Matrix builds: `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`.
   - Include retry loops for downloading `sing-box` archives on all runners.
