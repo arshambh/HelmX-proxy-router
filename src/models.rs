@@ -131,6 +131,9 @@ pub struct TrafficRule {
     pub target_ports: String,
     pub protocol: RuleProtocol,
     pub action: RuleAction,
+    /// Optional outbound endpoint ID for `RuleAction::Proxy`. Empty uses default `proxy-out`.
+    #[serde(default)]
+    pub outbound_id: String,
 }
 
 impl Default for TrafficRule {
@@ -143,6 +146,7 @@ impl Default for TrafficRule {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Proxy,
+            outbound_id: String::new(),
         }
     }
 }
@@ -155,6 +159,9 @@ pub struct ProcessRule {
     pub path: Option<String>,
     #[serde(default)]
     pub match_by: MatchBy,
+    /// Optional outbound endpoint ID used in `Whitelist` mode. Empty uses default `proxy-out`.
+    #[serde(default)]
+    pub outbound_id: String,
 }
 
 impl ProcessRule {
@@ -173,6 +180,39 @@ impl ProcessRule {
 
 pub fn default_enable_live_monitor() -> bool {
     true
+}
+
+pub fn default_failover_test_url() -> String {
+    "https://www.gstatic.com/generate_204".to_string()
+}
+
+/// Additional upstream proxy endpoint usable for per-rule routing or `urltest` failover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyEndpoint {
+    pub enabled: bool,
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub protocol: ProxyProtocol,
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for ProxyEndpoint {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            id: String::new(),
+            name: String::new(),
+            host: String::new(),
+            port: 0,
+            protocol: ProxyProtocol::Socks5,
+            username: String::new(),
+            password: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +357,9 @@ pub struct RuleSetConfig {
     /// HTTP Last-Modified header captured when downloaded locally.
     #[serde(default)]
     pub remote_last_modified: String,
+    /// Optional outbound endpoint ID for `RuleAction::Proxy`. Empty uses default `proxy-out`.
+    #[serde(default)]
+    pub outbound_id: String,
 }
 
 impl Default for RuleSetConfig {
@@ -334,6 +377,7 @@ impl Default for RuleSetConfig {
             source_url: String::new(),
             remote_etag: String::new(),
             remote_last_modified: String::new(),
+            outbound_id: String::new(),
         }
     }
 }
@@ -407,6 +451,10 @@ pub fn export_settings_json(
     if !include_credentials {
         snapshot.proxy_username.clear();
         snapshot.proxy_password.clear();
+        for ep in &mut snapshot.extra_proxies {
+            ep.username.clear();
+            ep.password.clear();
+        }
     }
     serde_json::to_string_pretty(&snapshot)
         .map_err(|e| format!("Failed to serialize settings: {e}"))
@@ -457,6 +505,18 @@ pub struct AppSettings {
     pub proxy_protocol: ProxyProtocol,
     pub proxy_username: String,
     pub proxy_password: String,
+    #[serde(default)]
+    pub extra_proxies: Vec<ProxyEndpoint>,
+    #[serde(default)]
+    pub enable_proxy_failover: bool,
+    #[serde(default = "default_failover_test_url")]
+    pub failover_test_url: String,
+    #[serde(default)]
+    pub enable_kill_switch: bool,
+    #[serde(default)]
+    pub start_on_login: bool,
+    #[serde(default)]
+    pub auto_start_tun: bool,
     pub routing_mode: RoutingMode,
     pub dns_mode: DnsMode,
     pub proxy_dns_protocol: ProxyDnsProtocol,
@@ -503,6 +563,12 @@ impl Default for AppSettings {
             proxy_protocol: ProxyProtocol::Socks5,
             proxy_username: String::new(),
             proxy_password: String::new(),
+            extra_proxies: Vec::new(),
+            enable_proxy_failover: false,
+            failover_test_url: default_failover_test_url(),
+            enable_kill_switch: false,
+            start_on_login: false,
+            auto_start_tun: false,
             routing_mode: RoutingMode::Whitelist,
             dns_mode: DnsMode::Proxy,
             proxy_dns_protocol: ProxyDnsProtocol::Doh,
@@ -885,6 +951,7 @@ mod tests {
             name: "Code.exe".into(),
             path: None,
             match_by: MatchBy::Name,
+            outbound_id: String::new(),
         });
 
         let redacted = export_settings_json(&settings, false).unwrap();

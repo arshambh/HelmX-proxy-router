@@ -1,9 +1,9 @@
 use crate::models::{
-    AppSettings, DnsMode, MatchBy, ProxyDnsProtocol, ProxyProtocol, RoutingMode, RuleAction,
-    RuleProtocol, RuleSetConfig, RuleSetSourceType, TrafficRule, sing_box_binary_name,
+    AppSettings, DnsMode, MatchBy, ProxyDnsProtocol, ProxyEndpoint, ProxyProtocol, RoutingMode,
+    RuleAction, RuleProtocol, RuleSetConfig, RuleSetSourceType, TrafficRule, sing_box_binary_name,
 };
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 /// Converts an IPv4 range (`start..=end`) into the minimal covering list of CIDR strings.
@@ -356,7 +356,9 @@ fn compile_traffic_rule(rule: &TrafficRule) -> Result<Value, String> {
     // Action
     match rule.action {
         RuleAction::Proxy => {
-            obj.insert("outbound".into(), json!("proxy-out"));
+            let target = rule.outbound_id.trim();
+            let outbound = if target.is_empty() { "proxy-out" } else { target };
+            obj.insert("outbound".into(), json!(outbound));
         }
         RuleAction::Direct => {
             obj.insert("outbound".into(), json!("direct-out"));
@@ -549,6 +551,93 @@ fn rule_set_format(path_or_url: &str) -> &'static str {
     }
 }
 
+/// Validates a single additional `ProxyEndpoint`.
+pub fn validate_proxy_endpoint(ep: &ProxyEndpoint) -> Result<(), String> {
+    let id = ep.id.trim();
+    if id.is_empty() {
+        return Err("Proxy endpoint ID cannot be empty (e.g. proxy-2).".to_string());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "Proxy endpoint ID '{id}' may only contain ASCII letters, digits, '-' and '_'."
+        ));
+    }
+    let lower = id.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "direct-out" | "proxy-out" | "proxy-primary" | "block-out"
+    ) {
+        return Err(format!("Proxy endpoint ID '{id}' is reserved."));
+    }
+    if ep.host.trim().is_empty() || ep.port == 0 {
+        return Err(format!(
+            "Proxy endpoint '{id}': please enter both host/IP and port (1-65535)."
+        ));
+    }
+    if !ep.password.is_empty() && ep.username.trim().is_empty() {
+        return Err(format!(
+            "Proxy endpoint '{id}': username is required when password is set."
+        ));
+    }
+    Ok(())
+}
+
+fn build_proxy_outbound(
+    tag: &str,
+    host: &str,
+    port: u16,
+    protocol: ProxyProtocol,
+    username: &str,
+    password: &str,
+) -> Value {
+    let mut outbound = match protocol {
+        ProxyProtocol::Socks5 => json!({
+            "type": "socks",
+            "tag": tag,
+            "server": host,
+            "server_port": port,
+            "version": "5",
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
+        }),
+        ProxyProtocol::Http => json!({
+            "type": "http",
+            "tag": tag,
+            "server": host,
+            "server_port": port,
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
+        }),
+        ProxyProtocol::Https => json!({
+            "type": "http",
+            "tag": tag,
+            "server": host,
+            "server_port": port,
+            "tls": {
+                "enabled": true
+            },
+            "connect_timeout": "10s",
+            "tcp_keep_alive": "30s",
+            "tcp_keep_alive_interval": "10s"
+        }),
+    };
+    let trimmed_user = username.trim();
+    if !trimmed_user.is_empty()
+        && let Some(obj) = outbound.as_object_mut()
+    {
+        obj.insert("username".into(), json!(trimmed_user));
+        if !password.is_empty() {
+            obj.insert("password".into(), json!(password));
+        }
+    }
+    outbound
+}
+
 /// Validates a single `RuleSetConfig` entry (tag syntax, source URL/path).
 pub fn validate_rule_set(rs: &RuleSetConfig) -> Result<(), String> {
     let tag = rs.tag.trim();
@@ -639,19 +728,41 @@ pub fn generate_singbox_config_with_api(
 
     let mut proxy_names: BTreeSet<String> = BTreeSet::new();
     let mut proxy_paths: BTreeSet<String> = BTreeSet::new();
+    let mut proxy_names_by_out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut proxy_paths_by_out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for rule in settings.rules.iter().filter(|r| r.enabled) {
+        let out_id = {
+            let trimmed = rule.outbound_id.trim();
+            if trimmed.is_empty() {
+                "proxy-out".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
         match rule.match_by {
             MatchBy::FullPath => {
                 if let Some(path) = rule.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     proxy_paths.insert(path.to_string());
+                    proxy_paths_by_out
+                        .entry(out_id)
+                        .or_default()
+                        .insert(path.to_string());
                 } else if !rule.name.trim().is_empty() {
                     proxy_names.insert(rule.name.trim().to_string());
+                    proxy_names_by_out
+                        .entry(out_id)
+                        .or_default()
+                        .insert(rule.name.trim().to_string());
                 }
             }
             MatchBy::Name => {
                 if !rule.name.trim().is_empty() {
                     proxy_names.insert(rule.name.trim().to_string());
+                    proxy_names_by_out
+                        .entry(out_id)
+                        .or_default()
+                        .insert(rule.name.trim().to_string());
                 }
             }
         }
@@ -673,46 +784,83 @@ pub fn generate_singbox_config_with_api(
         return Err("Proxy username is required when proxy password is set.".to_string());
     }
 
-    let mut proxy_outbound = match settings.proxy_protocol {
-        ProxyProtocol::Socks5 => json!({
-            "type": "socks",
-            "tag": "proxy-out",
-            "server": host,
-            "server_port": settings.proxy_port,
-            "version": "5",
-            "connect_timeout": "10s",
-            "tcp_keep_alive": "30s",
-            "tcp_keep_alive_interval": "10s"
-        }),
-        ProxyProtocol::Http => json!({
-            "type": "http",
-            "tag": "proxy-out",
-            "server": host,
-            "server_port": settings.proxy_port,
-            "connect_timeout": "10s",
-            "tcp_keep_alive": "30s",
-            "tcp_keep_alive_interval": "10s"
-        }),
-        ProxyProtocol::Https => json!({
-            "type": "http",
-            "tag": "proxy-out",
-            "server": host,
-            "server_port": settings.proxy_port,
-            "tls": {
-                "enabled": true
-            },
-            "connect_timeout": "10s",
-            "tcp_keep_alive": "30s",
-            "tcp_keep_alive_interval": "10s"
-        }),
-    };
-    if !proxy_user.is_empty()
-        && let Some(obj) = proxy_outbound.as_object_mut()
-    {
-        obj.insert("username".into(), json!(proxy_user));
-        if !proxy_pass.is_empty() {
-            obj.insert("password".into(), json!(proxy_pass));
+    let mut seen_proxy_ids: BTreeSet<String> = BTreeSet::new();
+    let mut enabled_extra_proxies: Vec<&ProxyEndpoint> = Vec::new();
+    for ep in settings.extra_proxies.iter().filter(|p| p.enabled) {
+        validate_proxy_endpoint(ep)?;
+        let id = ep.id.trim().to_string();
+        if !seen_proxy_ids.insert(id.to_ascii_lowercase()) {
+            return Err(format!("Duplicate enabled proxy endpoint ID '{id}'."));
         }
+        enabled_extra_proxies.push(ep);
+    }
+
+    let use_failover = settings.enable_proxy_failover && !enabled_extra_proxies.is_empty();
+    let mut valid_proxy_targets: BTreeSet<String> = BTreeSet::new();
+    valid_proxy_targets.insert("proxy-out".to_string());
+    if use_failover {
+        valid_proxy_targets.insert("proxy-primary".to_string());
+    }
+    for ep in &enabled_extra_proxies {
+        valid_proxy_targets.insert(ep.id.trim().to_string());
+    }
+
+    let primary_tag = if use_failover {
+        "proxy-primary"
+    } else {
+        "proxy-out"
+    };
+    let mut outbounds: Vec<Value> = vec![json!({
+        "type": "direct",
+        "tag": "direct-out",
+        "connect_timeout": "10s",
+        "tcp_keep_alive": "30s",
+        "tcp_keep_alive_interval": "10s"
+    })];
+    outbounds.push(build_proxy_outbound(
+        primary_tag,
+        host,
+        settings.proxy_port,
+        settings.proxy_protocol,
+        proxy_user,
+        proxy_pass,
+    ));
+    let mut failover_members: Vec<String> = vec![primary_tag.to_string()];
+    for ep in &enabled_extra_proxies {
+        let ep_id = ep.id.trim();
+        outbounds.push(build_proxy_outbound(
+            ep_id,
+            ep.host.trim(),
+            ep.port,
+            ep.protocol,
+            &ep.username,
+            &ep.password,
+        ));
+        failover_members.push(ep_id.to_string());
+    }
+    if use_failover {
+        let test_url = settings.failover_test_url.trim();
+        let url = if test_url.is_empty() {
+            "https://www.gstatic.com/generate_204"
+        } else {
+            test_url
+        };
+        if !url.to_ascii_lowercase().starts_with("http://")
+            && !url.to_ascii_lowercase().starts_with("https://")
+        {
+            return Err(format!(
+                "Failover test URL '{url}' must start with http:// or https://."
+            ));
+        }
+        outbounds.push(json!({
+            "type": "urltest",
+            "tag": "proxy-out",
+            "outbounds": failover_members,
+            "url": url,
+            "interval": "1m",
+            "tolerance": 150,
+            "idle_timeout": "30m"
+        }));
     }
 
     let direct_servers_parsed = parse_dns_servers(&settings.direct_dns_server)?;
@@ -782,6 +930,19 @@ pub fn generate_singbox_config_with_api(
     let mut allow_route_exclude = true;
 
     for rule in settings.traffic_rules.iter().filter(|r| r.enabled) {
+        if rule.action == RuleAction::Proxy {
+            let target = rule.outbound_id.trim();
+            if !target.is_empty() && !valid_proxy_targets.contains(target) {
+                let label = if rule.name.trim().is_empty() {
+                    "Unnamed rule"
+                } else {
+                    rule.name.trim()
+                };
+                return Err(format!(
+                    "Rule '{label}' references unknown or disabled proxy endpoint '{target}'."
+                ));
+            }
+        }
         let compiled = compile_traffic_rule(rule)?;
 
         if allow_route_exclude {
@@ -840,7 +1001,18 @@ pub fn generate_singbox_config_with_api(
         route_rule.insert("rule_set".into(), json!([tag]));
         match rs.action {
             RuleAction::Proxy => {
-                route_rule.insert("outbound".into(), json!("proxy-out"));
+                let target = rs.outbound_id.trim();
+                let outbound = if target.is_empty() {
+                    "proxy-out"
+                } else {
+                    if !valid_proxy_targets.contains(target) {
+                        return Err(format!(
+                            "Rule set '{tag}' references unknown or disabled proxy endpoint '{target}'."
+                        ));
+                    }
+                    target
+                };
+                route_rule.insert("outbound".into(), json!(outbound));
             }
             RuleAction::Direct => {
                 route_rule.insert("outbound".into(), json!("direct-out"));
@@ -904,17 +1076,36 @@ pub fn generate_singbox_config_with_api(
                     }));
                 }
             }
-            if !names_vec.is_empty() {
-                route_rules.push(json!({
-                    "process_name": names_vec,
-                    "outbound": "proxy-out"
-                }));
+            if !names_vec.is_empty() || !paths_vec.is_empty() {
+                for out_id in proxy_names_by_out.keys().chain(proxy_paths_by_out.keys()) {
+                    if !valid_proxy_targets.contains(out_id) {
+                        return Err(format!(
+                            "Process rule references unknown or disabled proxy endpoint '{out_id}'."
+                        ));
+                    }
+                }
             }
-            if !paths_vec.is_empty() {
-                route_rules.push(json!({
-                    "process_path": paths_vec,
-                    "outbound": "proxy-out"
-                }));
+            for (out_id, names) in proxy_names_by_out {
+                let list: Vec<String> = names.into_iter().collect();
+                if !list.is_empty() {
+                    route_rules.push(json!({
+                        "process_name": list,
+                        "outbound": out_id
+                    }));
+                }
+            }
+            for (out_id, paths) in proxy_paths_by_out {
+                let list: Vec<String> = paths.into_iter().collect();
+                if !list.is_empty() {
+                    route_rules.push(json!({
+                        "process_path": list,
+                        "outbound": out_id
+                    }));
+                }
+            }
+            if settings.enable_kill_switch {
+                // Fail-closed in sing-box: block unmatched non-Direct traffic instead of falling back to direct-out.
+                route_rules.push(json!({ "action": "reject" }));
             }
             "direct-out"
         }
@@ -934,7 +1125,7 @@ pub fn generate_singbox_config_with_api(
             if matches!(
                 settings.proxy_protocol,
                 ProxyProtocol::Http | ProxyProtocol::Https
-            ) && settings.block_quic_on_http
+            ) && (settings.block_quic_on_http || settings.enable_kill_switch)
             {
                 route_rules.push(json!({
                     "network": "udp",
@@ -995,19 +1186,7 @@ pub fn generate_singbox_config_with_api(
     );
     config_map.insert("dns".into(), Value::Object(dns_block));
     config_map.insert("inbounds".into(), json!([Value::Object(tun_inbound)]));
-    config_map.insert(
-        "outbounds".into(),
-        json!([
-            {
-                "type": "direct",
-                "tag": "direct-out",
-                "connect_timeout": "10s",
-                "tcp_keep_alive": "30s",
-                "tcp_keep_alive_interval": "10s"
-            },
-            proxy_outbound
-        ]),
-    );
+    config_map.insert("outbounds".into(), json!(outbounds));
     let mut route_obj = Map::new();
     route_obj.insert("auto_detect_interface".into(), json!(true));
     route_obj.insert("default_domain_resolver".into(), json!("direct-dns"));
@@ -1050,12 +1229,14 @@ mod tests {
             name: "chrome.exe".into(),
             path: None,
             match_by: MatchBy::Name,
+            outbound_id: String::new(),
         });
         settings.rules.push(ProcessRule {
             enabled: false,
             name: "disabled.exe".into(),
             path: None,
             match_by: MatchBy::Name,
+            outbound_id: String::new(),
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1080,6 +1261,7 @@ mod tests {
             name: "local.exe".into(),
             path: Some("C:\\Apps\\local.exe".into()),
             match_by: MatchBy::FullPath,
+            outbound_id: String::new(),
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1110,6 +1292,7 @@ mod tests {
             target_ports: "80; 443; 8000-8080".into(),
             protocol: RuleProtocol::Tcp,
             action: RuleAction::Proxy,
+            ..Default::default()
         });
         settings.traffic_rules.push(TrafficRule {
             enabled: true,
@@ -1119,6 +1302,7 @@ mod tests {
             target_ports: "443".into(),
             protocol: RuleProtocol::Udp,
             action: RuleAction::Block,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1176,6 +1360,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1199,6 +1384,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1227,6 +1413,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1296,6 +1483,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1395,6 +1583,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1421,6 +1610,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
         settings.traffic_rules.push(TrafficRule {
             enabled: true,
@@ -1430,6 +1620,7 @@ mod tests {
             target_ports: "443".into(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
         settings.traffic_rules.push(TrafficRule {
             enabled: true,
@@ -1439,6 +1630,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Tcp,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1459,6 +1651,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
         settings.traffic_rules.push(TrafficRule {
             enabled: true,
@@ -1468,6 +1661,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Proxy,
+            ..Default::default()
         });
         settings.traffic_rules.push(TrafficRule {
             enabled: true,
@@ -1477,6 +1671,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1500,6 +1695,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1525,6 +1721,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Direct,
+            ..Default::default()
         });
 
         let text = generate_singbox_config(&settings).unwrap();
@@ -1694,6 +1891,7 @@ mod tests {
             target_ports: String::new(),
             protocol: RuleProtocol::Any,
             action: RuleAction::Proxy,
+            ..Default::default()
         });
         settings.rule_sets.push(preset_iran_geosite());
         settings.rule_sets.push(preset_iran_geoip());
@@ -1789,5 +1987,111 @@ mod tests {
         settings.rule_sets.push(dup);
         let err = generate_singbox_config(&settings).unwrap_err();
         assert!(err.contains("Duplicate"));
+    }
+
+    #[test]
+    fn multi_proxy_failover_and_per_rule_outbound_routing() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10808;
+        settings.enable_proxy_failover = true;
+        settings.failover_test_url = "https://cp.cloudflare.com/generate_204".into();
+        settings.extra_proxies.push(ProxyEndpoint {
+            enabled: true,
+            id: "proxy-de".into(),
+            name: "Germany".into(),
+            host: "10.0.0.2".into(),
+            port: 10809,
+            protocol: ProxyProtocol::Http,
+            username: "u".into(),
+            password: "p".into(),
+        });
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Use DE".into(),
+            target_hosts: "example.org".into(),
+            action: RuleAction::Proxy,
+            outbound_id: "proxy-de".into(),
+            ..Default::default()
+        });
+
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let outs = val["outbounds"].as_array().unwrap();
+        assert!(outs.iter().any(|o| o["tag"] == "proxy-primary"));
+        assert!(outs.iter().any(|o| o["tag"] == "proxy-de" && o["username"] == "u"));
+        let group = outs.iter().find(|o| o["tag"] == "proxy-out").unwrap();
+        assert_eq!(group["type"], "urltest");
+        assert_eq!(group["outbounds"], json!(["proxy-primary", "proxy-de"]));
+        assert_eq!(group["url"], "https://cp.cloudflare.com/generate_204");
+
+        let route_rules = val["route"]["rules"].as_array().unwrap();
+        assert!(route_rules.iter().any(|r| r["domain"] == json!(["example.org"]) && r["outbound"] == "proxy-de"));
+
+        // Unknown outbound_id must fail validation.
+        settings.traffic_rules[0].outbound_id = "missing-proxy".into();
+        assert!(generate_singbox_config(&settings).unwrap_err().contains("missing-proxy"));
+
+        // Per-process outbound_id in Whitelist mode routes each process to its chosen proxy.
+        settings.traffic_rules.clear();
+        settings.rules.push(ProcessRule {
+            enabled: true,
+            name: "firefox.exe".into(),
+            path: None,
+            match_by: MatchBy::Name,
+            outbound_id: "proxy-de".into(),
+        });
+        settings.rules.push(ProcessRule {
+            enabled: true,
+            name: "chrome.exe".into(),
+            path: None,
+            match_by: MatchBy::Name,
+            outbound_id: String::new(),
+        });
+        let val_proc: Value =
+            serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let proc_rules = val_proc["route"]["rules"].as_array().unwrap();
+        assert!(
+            proc_rules
+                .iter()
+                .any(|r| r["process_name"] == json!(["firefox.exe"]) && r["outbound"] == "proxy-de")
+        );
+        assert!(
+            proc_rules
+                .iter()
+                .any(|r| r["process_name"] == json!(["chrome.exe"]) && r["outbound"] == "proxy-out")
+        );
+
+        settings.rules[0].outbound_id = "bad-proc-proxy".into();
+        assert!(
+            generate_singbox_config(&settings)
+                .unwrap_err()
+                .contains("bad-proc-proxy")
+        );
+    }
+
+    #[test]
+    fn kill_switch_rejects_unmatched_whitelist_and_forces_quic_reject_on_blacklist() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10808;
+        settings.routing_mode = RoutingMode::Whitelist;
+        settings.enable_kill_switch = true;
+
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let rules = val["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules.last().unwrap(), &json!({ "action": "reject" }));
+
+        settings.routing_mode = RoutingMode::Blacklist;
+        settings.proxy_protocol = ProxyProtocol::Http;
+        settings.block_quic_on_http = false;
+        let val2: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        assert_eq!(val2["route"]["final"], "proxy-out");
+        assert!(
+            val2["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["network"] == "udp" && r["port"] == 443 && r["action"] == "reject")
+        );
     }
 }
