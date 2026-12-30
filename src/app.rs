@@ -1,22 +1,25 @@
-use crate::config_gen::validate_traffic_rule;
+use crate::autostart;
+use crate::config_gen::{validate_proxy_endpoint, validate_rule_set, validate_traffic_rule};
 use crate::connections::{
-    ConnectionsSnapshot, LiveConnection, format_rate, spawn_close_connection,
-    spawn_connections_fetch,
+    ConnectionsSnapshot, LiveConnection, format_rate, spawn_active_proxy_fetch,
+    spawn_close_connection, spawn_connections_fetch,
 };
 use crate::job_object::is_elevated;
 use crate::models::{
-    AppSettings, CloseBehavior, DnsMode, ImportedData, MatchBy, ProcessRule, ProxyDnsProtocol,
-    ProxyProtocol, RoutingMode, RuleAction, RuleProtocol, TrafficRule, app_base_dir,
+    AppSettings, CloseBehavior, CoreLogLevel, DnsMode, DnsStrategy, ImportedData, MatchBy,
+    ProcessRule, ProxyDnsProtocol, ProxyEndpoint, ProxyProtocol, RoutingMode, RuleAction,
+    RuleProtocol, RuleSetConfig, RuleSetSourceType, TrafficRule, TunStack, app_base_dir,
     default_excluded_processes, export_rules_only_json, export_settings_json, find_sing_box_binary,
-    load_settings, parse_import_json, save_settings, sing_box_binary_name,
+    load_settings, parse_import_json, parse_proxy_uri, preset_block_ads, preset_iran_geoip,
+    preset_iran_geosite, save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, LogEntry, LogLevel, SingBoxRunner};
-use crate::tray::TrayController;
+use crate::tray::{TrayAction, TrayController};
 use crate::updater::{
-    APP_VERSION, ProxyConfig, ProxyTestResult, UpdateCheckResult, UpdateEvent, UpdateTarget,
-    is_newer_version, spawn_helmx_update, spawn_proxy_test, spawn_sing_box_install,
-    spawn_update_check,
+    APP_VERSION, LocalRuleSetCheck, ProxyConfig, ProxyTestResult, RuleSetDownloadResult,
+    UpdateCheckResult, UpdateEvent, UpdateTarget, is_newer_version, spawn_helmx_update,
+    spawn_proxy_test, spawn_rule_set_download, spawn_sing_box_install, spawn_update_check,
 };
 use eframe::egui;
 #[cfg(windows)]
@@ -28,8 +31,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Proxies,
     Rules,
     TrafficRules,
+    RuleSets,
     Processes,
     Connections,
     Settings,
@@ -146,11 +151,16 @@ pub struct HelmXApp {
     elevated: bool,
     active_tab: Tab,
     status_message: Option<(String, bool)>,
-    port_text: String,
-    show_proxy_password: bool,
+    tun_mtu_text: String,
     proxy_test_rx: Option<Receiver<Result<ProxyTestResult, String>>>,
     testing_proxy: bool,
     proxy_test_result: Option<Result<ProxyTestResult, String>>,
+    // Unified Proxies tab live test & active outbound polling
+    proxy_test_states: BTreeMap<String, Result<ProxyTestResult, String>>,
+    proxy_test_inflight: Vec<(String, Receiver<Result<ProxyTestResult, String>>)>,
+    live_active_proxy: Option<String>,
+    active_proxy_rx: Option<Receiver<Result<Option<String>, String>>>,
+    active_proxy_last_poll: Option<Instant>,
     manual_rule_text: String,
     rules_search: String,
     traffic_rules_search: String,
@@ -187,11 +197,32 @@ pub struct HelmXApp {
     update_error: Option<(UpdateTarget, String)>,
     dismissed_helmx_banner: bool,
     dismissed_sing_box_banner: bool,
+    dismissed_rule_sets_banner: bool,
     restart_tun_after_sb_update: bool,
     // Host/Port rule editor dialog
     editing_rule_idx: Option<Option<usize>>,
     draft_rule: TrafficRule,
     draft_rule_error: Option<String>,
+    // Rule-set (.srs / GeoIP / GeoSite) editor & download state
+    editing_rule_set_idx: Option<Option<usize>>,
+    draft_rule_set: RuleSetConfig,
+    draft_rule_set_error: Option<String>,
+    rule_set_dl_rx: Option<Receiver<Result<RuleSetDownloadResult, String>>>,
+    rule_set_dl_queue: Vec<(String, String, bool)>,
+    rule_set_downloading_tag: Option<String>,
+    // Additional proxy endpoint editor dialog
+    editing_proxy_idx: Option<Option<usize>>,
+    editing_primary_proxy: bool,
+    draft_proxy: ProxyEndpoint,
+    draft_proxy_port_text: String,
+    draft_proxy_uri: String,
+    draft_proxy_show_pass: bool,
+    draft_proxy_error: Option<String>,
+    // Process rule editor dialog
+    editing_proc_rule_idx: Option<usize>,
+    draft_proc_rule: ProcessRule,
+    draft_proc_path_text: String,
+    draft_proc_rule_error: Option<String>,
 }
 
 #[cfg(windows)]
@@ -211,10 +242,11 @@ impl HelmXApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let base_dir = app_base_dir();
         let settings = load_settings(&base_dir);
-        let port_text = if settings.proxy_port > 0 {
-            settings.proxy_port.to_string()
+        let tun_mtu_text = settings.tun_mtu.to_string();
+        let initial_tab = if settings.proxy_host.trim().is_empty() || settings.proxy_port == 0 {
+            Tab::Proxies
         } else {
-            String::new()
+            Tab::Rules
         };
         let running_processes = list_running_processes();
         let main_hwnd = extract_win32_hwnd(cc);
@@ -230,13 +262,17 @@ impl HelmXApp {
             remember_close_choice: false,
             force_exit: false,
             elevated: is_elevated(),
-            active_tab: Tab::Rules,
+            active_tab: initial_tab,
             status_message: None,
-            port_text,
-            show_proxy_password: false,
+            tun_mtu_text,
             proxy_test_rx: None,
             testing_proxy: false,
             proxy_test_result: None,
+            proxy_test_states: BTreeMap::new(),
+            proxy_test_inflight: Vec::new(),
+            live_active_proxy: None,
+            active_proxy_rx: None,
+            active_proxy_last_poll: None,
             manual_rule_text: String::new(),
             rules_search: String::new(),
             traffic_rules_search: String::new(),
@@ -271,10 +307,34 @@ impl HelmXApp {
             update_error: None,
             dismissed_helmx_banner: false,
             dismissed_sing_box_banner: false,
+            dismissed_rule_sets_banner: false,
             restart_tun_after_sb_update: false,
             editing_rule_idx: None,
             draft_rule: TrafficRule::default(),
             draft_rule_error: None,
+            editing_rule_set_idx: None,
+            draft_rule_set: RuleSetConfig::default(),
+            draft_rule_set_error: None,
+            rule_set_dl_rx: None,
+            rule_set_dl_queue: Vec::new(),
+            rule_set_downloading_tag: None,
+            editing_proxy_idx: None,
+            editing_primary_proxy: false,
+            draft_proxy: ProxyEndpoint::default(),
+            draft_proxy_port_text: String::new(),
+            draft_proxy_uri: String::new(),
+            draft_proxy_show_pass: false,
+            draft_proxy_error: None,
+            editing_proc_rule_idx: None,
+            draft_proc_rule: ProcessRule {
+                enabled: true,
+                name: String::new(),
+                path: None,
+                match_by: MatchBy::Name,
+                outbound_id: String::new(),
+            },
+            draft_proc_path_text: String::new(),
+            draft_proc_rule_error: None,
         }
     }
 
@@ -286,18 +346,6 @@ impl HelmXApp {
             username: self.settings.proxy_username.clone(),
             password: self.settings.proxy_password.clone(),
         }
-    }
-
-    fn start_proxy_test(&mut self, ctx: egui::Context) {
-        if self.testing_proxy {
-            return;
-        }
-        if self.validate_proxy_input().is_err() {
-            return;
-        }
-        self.testing_proxy = true;
-        self.proxy_test_result = None;
-        self.proxy_test_rx = Some(spawn_proxy_test(self.proxy_config(), ctx));
     }
 
     fn poll_proxy_test(&mut self) {
@@ -337,6 +385,1051 @@ impl HelmXApp {
 
     fn clear_proxy_test(&mut self) {
         self.proxy_test_result = None;
+    }
+
+    fn proxy_config_for_id(&self, id: &str) -> Option<ProxyConfig> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed == "proxy-primary" {
+            return Some(self.proxy_config());
+        }
+        self.settings
+            .extra_proxies
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+            .map(|ep| ProxyConfig {
+                host: ep.host.clone(),
+                port: ep.port,
+                protocol: ep.protocol,
+                username: ep.username.clone(),
+                password: ep.password.clone(),
+            })
+    }
+
+    fn start_single_proxy_test(&mut self, id: String, cfg: ProxyConfig, ctx: egui::Context) {
+        if self.proxy_test_inflight.iter().any(|(k, _)| k == &id) {
+            return;
+        }
+        self.proxy_test_states.remove(&id);
+        let rx = spawn_proxy_test(cfg, ctx);
+        self.proxy_test_inflight.push((id, rx));
+    }
+
+    fn start_all_proxy_tests(&mut self, ctx: egui::Context) {
+        if !self.settings.proxy_host.trim().is_empty() && self.settings.proxy_port > 0 {
+            let cfg = self.proxy_config();
+            self.start_single_proxy_test("proxy-primary".to_string(), cfg, ctx.clone());
+        }
+        let extras: Vec<(String, ProxyConfig)> = self
+            .settings
+            .extra_proxies
+            .iter()
+            .filter(|ep| ep.enabled && !ep.host.trim().is_empty() && ep.port > 0)
+            .map(|ep| {
+                (
+                    ep.id.trim().to_string(),
+                    ProxyConfig {
+                        host: ep.host.clone(),
+                        port: ep.port,
+                        protocol: ep.protocol,
+                        username: ep.username.clone(),
+                        password: ep.password.clone(),
+                    },
+                )
+            })
+            .collect();
+        for (id, cfg) in extras {
+            self.start_single_proxy_test(id, cfg, ctx.clone());
+        }
+    }
+
+    fn poll_proxy_tests_batch(&mut self) {
+        let mut remaining = Vec::with_capacity(self.proxy_test_inflight.len());
+        let inflight = std::mem::take(&mut self.proxy_test_inflight);
+        for (id, rx) in inflight {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.proxy_test_states.insert(id, res);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    remaining.push((id, rx));
+                }
+            }
+        }
+        self.proxy_test_inflight = remaining;
+    }
+
+    fn poll_live_active_proxy(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.active_proxy_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(now)) => {
+                    self.active_proxy_rx = None;
+                    self.live_active_proxy = now;
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.active_proxy_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if !self.runner.is_running() {
+            self.live_active_proxy = None;
+            self.active_proxy_last_poll = None;
+            return;
+        }
+        let Some(api) = self.runner.active_api().cloned() else {
+            return;
+        };
+        if self.active_proxy_rx.is_some() {
+            return;
+        }
+        let should_poll = self
+            .active_proxy_last_poll
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if should_poll {
+            self.active_proxy_last_poll = Some(Instant::now());
+            self.active_proxy_rx = Some(spawn_active_proxy_fetch(api, ctx.clone()));
+        }
+    }
+
+    fn active_proxy_display(&self) -> String {
+        let failover_active = self.settings.enable_proxy_failover
+            && self.settings.extra_proxies.iter().any(|p| p.enabled);
+        let fmt_ep = |ep: &ProxyEndpoint| -> String {
+            let title = if ep.name.trim().is_empty() {
+                ep.id.trim()
+            } else {
+                ep.name.trim()
+            };
+            format!("{title} ({}:{})", ep.host.trim(), ep.port)
+        };
+        let main_str = if self.settings.proxy_host.trim().is_empty() || self.settings.proxy_port == 0
+        {
+            "Not configured".to_string()
+        } else {
+            format!(
+                "Main ({}:{})",
+                self.settings.proxy_host.trim(),
+                self.settings.proxy_port
+            )
+        };
+
+        if failover_active {
+            if let Some(live) = self.live_active_proxy.as_deref() {
+                let target = if live == "proxy-primary" {
+                    main_str
+                } else {
+                    self.settings
+                        .extra_proxies
+                        .iter()
+                        .find(|p| p.id.eq_ignore_ascii_case(live))
+                        .map(fmt_ep)
+                        .unwrap_or_else(|| live.to_string())
+                };
+                return format!("Auto -> {target}");
+            }
+            return "Auto-Failover (urltest)".to_string();
+        }
+        let active_id = self.settings.active_proxy_id.trim();
+        if !active_id.is_empty() && active_id != "proxy-primary" {
+            if let Some(ep) = self
+                .settings
+                .extra_proxies
+                .iter()
+                .find(|p| p.id.eq_ignore_ascii_case(active_id))
+            {
+                return fmt_ep(ep);
+            }
+            return format!("{active_id} (missing)");
+        }
+        main_str
+    }
+
+    fn local_rule_set_checks(&self) -> Vec<LocalRuleSetCheck> {
+        self.settings
+            .rule_sets
+            .iter()
+            .filter(|r| {
+                r.source_type == RuleSetSourceType::Local && !r.source_url.trim().is_empty()
+            })
+            .map(|r| LocalRuleSetCheck {
+                tag: r.tag.trim().to_string(),
+                source_url: r.source_url.trim().to_string(),
+                local_path: PathBuf::from(r.path_or_url.trim()),
+                use_proxy: r.use_proxy_for_download,
+                etag: r.remote_etag.trim().to_string(),
+                last_modified: r.remote_last_modified.trim().to_string(),
+            })
+            .collect()
+    }
+
+    fn start_rule_set_updates(&mut self, ctx: egui::Context) {
+        if self.rule_set_dl_rx.is_some() {
+            return;
+        }
+        let Some(check) = self.last_check.as_ref() else {
+            return;
+        };
+        let queue: Vec<(String, String, bool)> = check
+            .rule_set_updates
+            .iter()
+            .map(|u| (u.tag.clone(), u.source_url.clone(), u.use_proxy))
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        self.rule_set_dl_queue = queue;
+        self.start_next_queued_rule_set_download(ctx);
+    }
+
+    fn start_next_queued_rule_set_download(&mut self, ctx: egui::Context) {
+        if self.rule_set_dl_rx.is_some() || self.rule_set_dl_queue.is_empty() {
+            return;
+        }
+        let (tag, url, use_proxy) = self.rule_set_dl_queue.remove(0);
+        self.rule_set_downloading_tag = Some(tag.clone());
+        self.rule_set_dl_rx = Some(spawn_rule_set_download(
+            self.base_dir.clone(),
+            tag,
+            url,
+            use_proxy,
+            self.proxy_config(),
+            ctx,
+        ));
+    }
+
+    fn poll_rule_set_download(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.rule_set_dl_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(res)) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                let path_str = res.path.to_string_lossy().to_string();
+                if self.editing_rule_set_idx.is_some()
+                    && self.draft_rule_set.tag.trim().eq_ignore_ascii_case(&res.tag)
+                {
+                    self.draft_rule_set.source_type = RuleSetSourceType::Local;
+                    self.draft_rule_set.path_or_url = path_str;
+                    self.draft_rule_set.source_url = res.source_url.clone();
+                    self.draft_rule_set.remote_etag = res.etag.clone();
+                    self.draft_rule_set.remote_last_modified = res.last_modified.clone();
+                    self.draft_rule_set_error = None;
+                } else if let Some(rs) = self
+                    .settings
+                    .rule_sets
+                    .iter_mut()
+                    .find(|r| r.tag.trim().eq_ignore_ascii_case(&res.tag))
+                {
+                    rs.source_type = RuleSetSourceType::Local;
+                    rs.path_or_url = path_str;
+                    rs.source_url = res.source_url.clone();
+                    rs.remote_etag = res.etag.clone();
+                    rs.remote_last_modified = res.last_modified.clone();
+                    self.persist();
+                }
+                if let Some(check) = &mut self.last_check {
+                    check
+                        .rule_set_updates
+                        .retain(|u| !u.tag.eq_ignore_ascii_case(&res.tag));
+                }
+                let has_more = !self.rule_set_dl_queue.is_empty();
+                if has_more {
+                    self.status_message = Some((
+                        format!(
+                            "Updated rule set '{}' ({}). Downloading next...",
+                            res.tag,
+                            format_bytes(res.bytes)
+                        ),
+                        false,
+                    ));
+                    self.start_next_queued_rule_set_download(ctx.clone());
+                } else {
+                    let restart_hint = if self.runner.is_running() {
+                        " Click Apply & Restart to reload."
+                    } else {
+                        ""
+                    };
+                    self.status_message = Some((
+                        format!(
+                            "Saved rule set '{}' ({}) to local cache.{restart_hint}",
+                            res.tag,
+                            format_bytes(res.bytes)
+                        ),
+                        false,
+                    ));
+                }
+            }
+            Ok(Err(err)) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                self.rule_set_dl_queue.clear();
+                if self.editing_rule_set_idx.is_some() {
+                    self.draft_rule_set_error = Some(err.clone());
+                }
+                self.status_message = Some((err, true));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                self.rule_set_dl_queue.clear();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn open_new_proxy_endpoint(&mut self) {
+        let mut next_num = self.settings.extra_proxies.len() + 2;
+        let mut id = format!("proxy-{next_num}");
+        while self
+            .settings
+            .extra_proxies
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(&id))
+        {
+            next_num += 1;
+            id = format!("proxy-{next_num}");
+        }
+        self.draft_proxy = ProxyEndpoint {
+            id,
+            ..Default::default()
+        };
+        self.editing_primary_proxy = false;
+        self.draft_proxy_port_text = String::new();
+        self.draft_proxy_uri = String::new();
+        self.draft_proxy_show_pass = false;
+        self.draft_proxy_error = None;
+        self.editing_proxy_idx = Some(None);
+    }
+
+    fn open_edit_primary_proxy(&mut self) {
+        self.draft_proxy = ProxyEndpoint {
+            enabled: true,
+            id: "proxy-primary".to_string(),
+            name: "Main Proxy".to_string(),
+            host: self.settings.proxy_host.clone(),
+            port: self.settings.proxy_port,
+            protocol: self.settings.proxy_protocol,
+            username: self.settings.proxy_username.clone(),
+            password: self.settings.proxy_password.clone(),
+        };
+        self.draft_proxy_port_text = if self.settings.proxy_port > 0 {
+            self.settings.proxy_port.to_string()
+        } else {
+            String::new()
+        };
+        self.draft_proxy_uri = String::new();
+        self.draft_proxy_show_pass = false;
+        self.draft_proxy_error = None;
+        self.editing_primary_proxy = true;
+        self.editing_proxy_idx = Some(None);
+    }
+
+    fn duplicate_proxy_endpoint(&mut self, source: ProxyEndpoint) {
+        let mut next_num = self.settings.extra_proxies.len() + 2;
+        let mut id = format!("proxy-{next_num}");
+        while self
+            .settings
+            .extra_proxies
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(&id))
+        {
+            next_num += 1;
+            id = format!("proxy-{next_num}");
+        }
+        let mut copy = source;
+        copy.id = id;
+        if !copy.name.trim().is_empty() {
+            copy.name = format!("{} Copy", copy.name.trim());
+        }
+        self.settings.extra_proxies.push(copy);
+        self.persist();
+        self.status_message = Some(("Proxy duplicated.".to_string(), false));
+    }
+
+    fn open_edit_proxy_endpoint(&mut self, idx: usize) {
+        if let Some(ep) = self.settings.extra_proxies.get(idx).cloned() {
+            self.draft_proxy_port_text = if ep.port > 0 {
+                ep.port.to_string()
+            } else {
+                String::new()
+            };
+            self.draft_proxy = ep;
+            self.draft_proxy_uri = String::new();
+            self.draft_proxy_show_pass = false;
+            self.draft_proxy_error = None;
+            self.editing_primary_proxy = false;
+            self.editing_proxy_idx = Some(Some(idx));
+        }
+    }
+
+    fn render_outbound_selector(
+        ui: &mut egui::Ui,
+        id_salt: &str,
+        primary_host: &str,
+        primary_port: u16,
+        extra_proxies: &[ProxyEndpoint],
+        enable_failover: bool,
+        selected: &mut String,
+    ) {
+        let failover_active = enable_failover && extra_proxies.iter().any(|p| p.enabled);
+        let main_addr = if primary_host.trim().is_empty() || primary_port == 0 {
+            "not set".to_string()
+        } else {
+            format!("{}:{}", primary_host.trim(), primary_port)
+        };
+        let main_label = format!("Main Proxy ({main_addr})");
+        let default_label = if failover_active {
+            "Auto-Failover (fastest working)".to_string()
+        } else {
+            main_label.clone()
+        };
+        let format_ep = |ep: &ProxyEndpoint| -> String {
+            let title = if ep.name.trim().is_empty() {
+                ep.id.trim()
+            } else {
+                ep.name.trim()
+            };
+            format!("{title} ({}:{})", ep.host.trim(), ep.port)
+        };
+
+        let cur_label = if selected.trim().is_empty() {
+            default_label.clone()
+        } else if selected == "proxy-primary" {
+            if failover_active {
+                main_label.clone()
+            } else {
+                format!("{main_label} — enable Auto-Failover")
+            }
+        } else {
+            extra_proxies
+                .iter()
+                .find(|p| p.id.eq_ignore_ascii_case(selected.trim()))
+                .map(format_ep)
+                .unwrap_or_else(|| format!("{} (missing)", selected.trim()))
+        };
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(cur_label)
+            .width(270.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selected, String::new(), default_label);
+                if failover_active {
+                    ui.selectable_value(selected, "proxy-primary".to_string(), main_label);
+                }
+                for ep in extra_proxies.iter().filter(|p| p.enabled) {
+                    ui.selectable_value(selected, ep.id.clone(), format_ep(ep));
+                }
+            });
+    }
+
+    fn render_proxy_endpoint_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_idx) = self.editing_proxy_idx else {
+            return;
+        };
+        let is_primary = self.editing_primary_proxy;
+        let title = if is_primary {
+            "Edit Main Proxy"
+        } else if target_idx.is_some() {
+            "Edit Proxy Endpoint"
+        } else {
+            "Add Proxy Endpoint"
+        };
+        let mut close_dialog = false;
+        let mut save_ep = false;
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Paste URI:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.draft_proxy_uri)
+                            .hint_text("socks5://user:pass@host:port")
+                            .desired_width(270.0),
+                    );
+                    if ui.small_button("Parse").clicked() {
+                        match parse_proxy_uri(&self.draft_proxy_uri) {
+                            Ok(parsed) => {
+                                self.draft_proxy.protocol = parsed.protocol;
+                                self.draft_proxy.host = parsed.host;
+                                self.draft_proxy.port = parsed.port;
+                                self.draft_proxy_port_text = parsed.port.to_string();
+                                self.draft_proxy.username = parsed.username;
+                                self.draft_proxy.password = parsed.password;
+                                self.draft_proxy_error = None;
+                            }
+                            Err(err) => {
+                                self.draft_proxy_error = Some(err);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                egui::Grid::new("proxy_endpoint_form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        if !is_primary {
+                            ui.label("Enabled:");
+                            ui.checkbox(&mut self.draft_proxy.enabled, "");
+                            ui.end_row();
+
+                            ui.label("ID (tag):");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_proxy.id)
+                                    .hint_text("e.g. proxy-2")
+                                    .desired_width(220.0),
+                            );
+                            ui.end_row();
+
+                            ui.label("Name:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_proxy.name)
+                                    .hint_text("Optional label (e.g. Germany)")
+                                    .desired_width(220.0),
+                            );
+                            ui.end_row();
+                        }
+
+                        ui.label("Protocol:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_proxy.protocol,
+                                ProxyProtocol::Socks5,
+                                "SOCKS5",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_proxy.protocol,
+                                ProxyProtocol::Http,
+                                "HTTP",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_proxy.protocol,
+                                ProxyProtocol::Https,
+                                "HTTPS",
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label("Host / IP:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_proxy.host)
+                                .hint_text("e.g. 127.0.0.1")
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Port:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_proxy_port_text)
+                                .hint_text("1-65535")
+                                .desired_width(100.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Username:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_proxy.username)
+                                .hint_text("Optional")
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Password:");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_proxy.password)
+                                    .password(!self.draft_proxy_show_pass)
+                                    .hint_text("Optional")
+                                    .desired_width(170.0),
+                            );
+                            let lbl = if self.draft_proxy_show_pass {
+                                "Hide"
+                            } else {
+                                "Show"
+                            };
+                            if ui.small_button(lbl).clicked() {
+                                self.draft_proxy_show_pass = !self.draft_proxy_show_pass;
+                            }
+                        });
+                        ui.end_row();
+                    });
+
+                if let Some(err) = &self.draft_proxy_error {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(err)
+                                .color(egui::Color32::from_rgb(240, 98, 98))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save Proxy").clicked() {
+                        save_ep = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+
+        if save_ep {
+            match self.draft_proxy_port_text.trim().parse::<u16>() {
+                Ok(p) if p > 0 => {
+                    self.draft_proxy.port = p;
+                    if is_primary {
+                        if self.draft_proxy.host.trim().is_empty() {
+                            self.draft_proxy_error =
+                                Some("Please enter both proxy IP/host and port (1-65535).".to_string());
+                        } else if !self.draft_proxy.password.is_empty()
+                            && self.draft_proxy.username.trim().is_empty()
+                        {
+                            self.draft_proxy_error = Some(
+                                "Proxy username is required when password is set.".to_string(),
+                            );
+                        } else {
+                            self.settings.proxy_protocol = self.draft_proxy.protocol;
+                            self.settings.proxy_host = self.draft_proxy.host.trim().to_string();
+                            self.settings.proxy_port = p;
+                            self.settings.proxy_username = self.draft_proxy.username.clone();
+                            self.settings.proxy_password = self.draft_proxy.password.clone();
+                            self.clear_proxy_test();
+                            self.proxy_test_states.remove("proxy-primary");
+                            self.persist();
+                            self.status_message = Some(("Main proxy saved.".to_string(), false));
+                            close_dialog = true;
+                        }
+                    } else {
+                        match validate_proxy_endpoint(&self.draft_proxy) {
+                            Ok(()) => {
+                                let clean_id = self.draft_proxy.id.trim().to_string();
+                                let dup = self
+                                    .settings
+                                    .extra_proxies
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(i, existing)| {
+                                        target_idx != Some(i)
+                                            && existing.id.trim().eq_ignore_ascii_case(&clean_id)
+                                    });
+                                if dup {
+                                    self.draft_proxy_error = Some(format!(
+                                        "A proxy endpoint with ID '{clean_id}' already exists."
+                                    ));
+                                } else {
+                                    let mut ep = self.draft_proxy.clone();
+                                    ep.id = clean_id.clone();
+                                    ep.host = ep.host.trim().to_string();
+                                    match target_idx {
+                                        Some(idx) if idx < self.settings.extra_proxies.len() => {
+                                            let old_id = self.settings.extra_proxies[idx].id.clone();
+                                            self.settings.extra_proxies[idx] = ep;
+                                            if self.settings.active_proxy_id == old_id {
+                                                self.settings.active_proxy_id = clean_id.clone();
+                                            }
+                                            self.proxy_test_states.remove(&old_id);
+                                        }
+                                        _ => {
+                                            self.settings.extra_proxies.push(ep);
+                                        }
+                                    }
+                                    self.proxy_test_states.remove(&clean_id);
+                                    self.persist();
+                                    self.status_message =
+                                        Some(("Proxy endpoint saved.".to_string(), false));
+                                    close_dialog = true;
+                                }
+                            }
+                            Err(err) => {
+                                self.draft_proxy_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    self.draft_proxy_error =
+                        Some("Port must be a number between 1 and 65535.".to_string());
+                }
+            }
+        }
+        if close_dialog {
+            self.editing_proxy_idx = None;
+            self.editing_primary_proxy = false;
+            self.draft_proxy_error = None;
+        }
+    }
+
+    fn render_proxies_tab(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        let failover_active = self.settings.enable_proxy_failover
+            && self.settings.extra_proxies.iter().any(|p| p.enabled);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ Add Proxy").clicked() {
+                self.open_new_proxy_endpoint();
+            }
+            let any_testing = !self.proxy_test_inflight.is_empty();
+            let test_all_label = if any_testing {
+                format!("Testing ({})...", self.proxy_test_inflight.len())
+            } else {
+                "Test All".to_string()
+            };
+            if ui
+                .add_enabled(!any_testing, egui::Button::new(test_all_label))
+                .on_hover_text("Test all enabled proxies in parallel")
+                .clicked()
+            {
+                self.start_all_proxy_tests(ui.ctx().clone());
+            }
+            ui.separator();
+            ui.label("Selection mode:");
+            if ui
+                .radio_value(
+                    &mut self.settings.enable_proxy_failover,
+                    false,
+                    "Manual Select",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .radio_value(
+                    &mut self.settings.enable_proxy_failover,
+                    true,
+                    "Auto-Failover (urltest)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        });
+
+        if self.settings.enable_proxy_failover {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Failover test URL:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.failover_test_url)
+                            .hint_text("https://www.gstatic.com/generate_204")
+                            .desired_width(280.0),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if let Some(live) = self.live_active_proxy.as_deref() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(76, 209, 128),
+                        format!("● Active now: {live}"),
+                    );
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+
+        let mut test_id: Option<String> = None;
+        let mut edit_primary = false;
+        let mut dup_primary = false;
+        let mut edit_idx: Option<usize> = None;
+        let mut dup_idx: Option<usize> = None;
+        let mut remove_idx: Option<usize> = None;
+        let mut select_active_id: Option<String> = None;
+
+        let active_id = self.settings.active_proxy_id.trim().to_string();
+        let live_now = self.live_active_proxy.clone();
+
+        let proto_name = |p: ProxyProtocol| match p {
+            ProxyProtocol::Socks5 => "SOCKS5",
+            ProxyProtocol::Http => "HTTP",
+            ProxyProtocol::Https => "HTTPS",
+        };
+
+        let render_test_cell = |ui: &mut egui::Ui,
+                                id: &str,
+                                inflight: &[(String, Receiver<Result<ProxyTestResult, String>>)],
+                                states: &BTreeMap<String, Result<ProxyTestResult, String>>| {
+            if inflight.iter().any(|(k, _)| k == id) {
+                ui.colored_label(egui::Color32::from_rgb(56, 189, 248), "Testing...");
+            } else if let Some(res) = states.get(id) {
+                match res {
+                    Ok(ok) => {
+                        let ip = ok
+                            .exit_ip
+                            .as_deref()
+                            .map(|ip| format!(" · {ip}"))
+                            .unwrap_or_default();
+                        ui.colored_label(
+                            egui::Color32::from_rgb(76, 209, 128),
+                            format!("✓ {} ms{ip}", ok.latency_ms),
+                        )
+                        .on_hover_text(format!("Via {}", ok.endpoint));
+                    }
+                    Err(err) => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("✗ {}", truncate_middle(err, 26)))
+                                    .color(egui::Color32::from_rgb(240, 98, 98))
+                                    .small(),
+                            )
+                            .sense(egui::Sense::hover()),
+                        )
+                        .on_hover_text(err);
+                    }
+                }
+            } else {
+                ui.colored_label(egui::Color32::GRAY, "—");
+            }
+        };
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("proxies_grid")
+                .num_columns(8)
+                .striped(true)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("Active");
+                    ui.strong("On");
+                    ui.strong("Name / ID");
+                    ui.strong("Proto");
+                    ui.strong("Address");
+                    ui.strong("Auth");
+                    ui.strong("Live Test");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    // Row 0: Main Proxy
+                    let main_is_selected =
+                        active_id.is_empty() || active_id == "proxy-primary";
+                    let main_is_live = live_now.as_deref() == Some("proxy-primary")
+                        || (!failover_active && main_is_selected && self.runner.is_running());
+                    if failover_active {
+                        if main_is_live {
+                            ui.colored_label(egui::Color32::from_rgb(76, 209, 128), "● Live");
+                        } else {
+                            ui.colored_label(egui::Color32::GRAY, "Auto");
+                        }
+                    } else if ui.radio(main_is_selected, "").clicked() {
+                        select_active_id = Some(String::new());
+                    }
+                    let mut always_on = true;
+                    ui.add_enabled(false, egui::Checkbox::new(&mut always_on, ""));
+                    ui.strong("Main Proxy");
+                    ui.label(proto_name(self.settings.proxy_protocol));
+                    let main_addr = if self.settings.proxy_host.trim().is_empty()
+                        || self.settings.proxy_port == 0
+                    {
+                        "Not set".to_string()
+                    } else {
+                        format!(
+                            "{}:{}",
+                            self.settings.proxy_host.trim(),
+                            self.settings.proxy_port
+                        )
+                    };
+                    show_path_cell(ui, Some(main_addr.as_str()), 26);
+                    ui.label(if self.settings.has_proxy_auth() {
+                        "✓"
+                    } else {
+                        "—"
+                    });
+                    render_test_cell(
+                        ui,
+                        "proxy-primary",
+                        &self.proxy_test_inflight,
+                        &self.proxy_test_states,
+                    );
+                    ui.horizontal(|ui| {
+                        let busy = self
+                            .proxy_test_inflight
+                            .iter()
+                            .any(|(k, _)| k == "proxy-primary");
+                        let can_test = !busy
+                            && !self.settings.proxy_host.trim().is_empty()
+                            && self.settings.proxy_port > 0;
+                        if ui
+                            .add_enabled(can_test, egui::Button::new("Test").small())
+                            .clicked()
+                        {
+                            test_id = Some("proxy-primary".to_string());
+                        }
+                        if ui.small_button("Edit").clicked() {
+                            edit_primary = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.settings.proxy_host.trim().is_empty()
+                                    && self.settings.proxy_port > 0,
+                                egui::Button::new("Copy").small(),
+                            )
+                            .clicked()
+                        {
+                            dup_primary = true;
+                        }
+                    });
+                    ui.end_row();
+
+                    // Extra Proxy rows
+                    for (idx, ep) in self.settings.extra_proxies.iter_mut().enumerate() {
+                        let ep_id = ep.id.trim().to_string();
+                        let ep_selected = !ep_id.is_empty() && active_id == ep_id;
+                        let ep_live = live_now
+                            .as_deref()
+                            .is_some_and(|l| l.eq_ignore_ascii_case(&ep_id));
+                        if failover_active {
+                            if !ep.enabled {
+                                ui.colored_label(egui::Color32::GRAY, "—");
+                            } else if ep_live {
+                                ui.colored_label(egui::Color32::from_rgb(76, 209, 128), "● Live");
+                            } else {
+                                ui.colored_label(egui::Color32::GRAY, "Auto");
+                            }
+                        } else if ui
+                            .add_enabled(ep.enabled, egui::RadioButton::new(ep_selected, ""))
+                            .clicked()
+                        {
+                            select_active_id = Some(ep_id.clone());
+                        }
+
+                        if ui.checkbox(&mut ep.enabled, "").changed() {
+                            changed = true;
+                        }
+                        let title = if ep.name.trim().is_empty() {
+                            ep.id.trim().to_string()
+                        } else {
+                            format!("{} ({})", ep.name.trim(), ep.id.trim())
+                        };
+                        show_path_cell(ui, Some(title.as_str()), 24);
+                        ui.label(proto_name(ep.protocol));
+                        let addr = format!("{}:{}", ep.host.trim(), ep.port);
+                        show_path_cell(ui, Some(addr.as_str()), 26);
+                        ui.label(
+                            if !ep.username.trim().is_empty() || !ep.password.is_empty() {
+                                "✓"
+                            } else {
+                                "—"
+                            },
+                        );
+                        render_test_cell(
+                            ui,
+                            &ep_id,
+                            &self.proxy_test_inflight,
+                            &self.proxy_test_states,
+                        );
+                        ui.horizontal(|ui| {
+                            let busy = self.proxy_test_inflight.iter().any(|(k, _)| k == &ep_id);
+                            let can_test = !busy && !ep.host.trim().is_empty() && ep.port > 0;
+                            if ui
+                                .add_enabled(can_test, egui::Button::new("Test").small())
+                                .clicked()
+                            {
+                                test_id = Some(ep_id);
+                            }
+                            if ui.small_button("Edit").clicked() {
+                                edit_idx = Some(idx);
+                            }
+                            if ui.small_button("Copy").clicked() {
+                                dup_idx = Some(idx);
+                            }
+                            if ui.small_button("Del").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some(id) = select_active_id {
+            self.settings.active_proxy_id = id;
+            changed = true;
+        }
+        if let Some(id) = test_id
+            && let Some(cfg) = self.proxy_config_for_id(&id)
+        {
+            self.start_single_proxy_test(id, cfg, ui.ctx().clone());
+        }
+        if edit_primary {
+            self.open_edit_primary_proxy();
+        }
+        if dup_primary {
+            let copy = ProxyEndpoint {
+                enabled: true,
+                id: String::new(),
+                name: "Main".to_string(),
+                host: self.settings.proxy_host.clone(),
+                port: self.settings.proxy_port,
+                protocol: self.settings.proxy_protocol,
+                username: self.settings.proxy_username.clone(),
+                password: self.settings.proxy_password.clone(),
+            };
+            self.duplicate_proxy_endpoint(copy);
+        }
+        if let Some(idx) = edit_idx {
+            self.open_edit_proxy_endpoint(idx);
+        }
+        if let Some(idx) = dup_idx
+            && let Some(ep) = self.settings.extra_proxies.get(idx).cloned()
+        {
+            self.duplicate_proxy_endpoint(ep);
+        }
+        if let Some(idx) = remove_idx {
+            let removed = self.settings.extra_proxies.remove(idx);
+            self.proxy_test_states.remove(removed.id.trim());
+            if self
+                .settings
+                .active_proxy_id
+                .eq_ignore_ascii_case(removed.id.trim())
+            {
+                self.settings.active_proxy_id.clear();
+            }
+            changed = true;
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn open_new_rule_set(&mut self) {
+        self.draft_rule_set = RuleSetConfig::default();
+        self.draft_rule_set_error = None;
+        self.editing_rule_set_idx = Some(None);
+    }
+
+    fn open_edit_rule_set(&mut self, idx: usize) {
+        if let Some(rs) = self.settings.rule_sets.get(idx).cloned() {
+            self.draft_rule_set = rs;
+            self.draft_rule_set_error = None;
+            self.editing_rule_set_idx = Some(Some(idx));
+        }
+    }
+
+    fn add_preset_rule_set(&mut self, preset: RuleSetConfig) -> bool {
+        if self
+            .settings
+            .rule_sets
+            .iter()
+            .any(|r| r.tag.trim().eq_ignore_ascii_case(preset.tag.trim()))
+        {
+            return false;
+        }
+        self.settings.rule_sets.push(preset);
+        true
     }
 
     fn poll_connections(&mut self, ctx: &egui::Context) {
@@ -440,6 +1533,7 @@ impl HelmXApp {
             target_ports: conn.port.clone(),
             protocol: proto,
             action,
+            outbound_id: String::new(),
         };
         self.draft_rule_error = None;
         self.editing_rule_idx = Some(None);
@@ -453,9 +1547,12 @@ impl HelmXApp {
         self.update_error = None;
         self.dismissed_helmx_banner = false;
         self.dismissed_sing_box_banner = false;
+        self.dismissed_rule_sets_banner = false;
+        let local_rs = self.local_rule_set_checks();
         self.update_rx = Some(spawn_update_check(
             self.base_dir.clone(),
             self.proxy_config(),
+            local_rs,
             ctx,
         ));
     }
@@ -610,14 +1707,13 @@ impl HelmXApp {
 
     fn validate_proxy_input(&mut self) -> Result<(), String> {
         let host = self.settings.proxy_host.trim();
-        let port_parsed = self.port_text.trim().parse::<u16>().ok().filter(|&p| p > 0);
-        if host.is_empty() || port_parsed.is_none() {
-            let msg = "Please enter both proxy IP/host and port (1-65535).".to_string();
+        if host.is_empty() || self.settings.proxy_port == 0 {
+            let msg = "Please configure proxy IP/host and port (1-65535) in the Proxies tab."
+                .to_string();
             self.status_message = Some((msg.clone(), true));
             return Err(msg);
         }
         self.settings.proxy_host = host.to_string();
-        self.settings.proxy_port = port_parsed.unwrap();
         if !self.settings.proxy_password.is_empty() && self.settings.proxy_username.trim().is_empty()
         {
             let msg = "Proxy username is required when proxy password is set.".to_string();
@@ -643,6 +1739,7 @@ impl HelmXApp {
             name: trimmed,
             path: path.filter(|s| !s.trim().is_empty()),
             match_by,
+            outbound_id: String::new(),
         };
         let key = new_rule.display_key();
         if self.settings.rules.iter().any(|r| r.display_key() == key) {
@@ -786,6 +1883,55 @@ impl HelmXApp {
                         }
                         if ui.small_button("Later").clicked() {
                             self.dismissed_sing_box_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        if !self.dismissed_rule_sets_banner
+            && let Some(tags) = self.last_check.as_ref().and_then(|c| {
+                if c.rule_set_updates.is_empty() {
+                    None
+                } else {
+                    Some(
+                        c.rule_set_updates
+                            .iter()
+                            .map(|u| u.tag.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            })
+        {
+            let label = if tags.len() == 1 {
+                format!("Rule set update available: {}", tags[0])
+            } else {
+                format!("Rule set updates available ({}): {}", tags.len(), tags.join(", "))
+            };
+            let downloading = self.rule_set_dl_rx.is_some();
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(42, 34, 18))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(245, 190, 75)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(252, 211, 77), label);
+                        let btn_text = if downloading {
+                            "Updating..."
+                        } else if tags.len() == 1 {
+                            "Update Rule Set"
+                        } else {
+                            "Update Rule Sets"
+                        };
+                        if ui
+                            .add_enabled(!downloading, egui::Button::new(btn_text).small())
+                            .clicked()
+                        {
+                            self.start_rule_set_updates(ui.ctx().clone());
+                        }
+                        if ui.small_button("Later").clicked() {
+                            self.dismissed_rule_sets_banner = true;
                         }
                     });
                 });
@@ -976,85 +2122,10 @@ impl HelmXApp {
             // Quick upstream & mode bar
             ui.horizontal(|ui| {
                 ui.label("Proxy:");
-                let proto_label = match self.settings.proxy_protocol {
-                    ProxyProtocol::Socks5 => "SOCKS5",
-                    ProxyProtocol::Http => "HTTP",
-                    ProxyProtocol::Https => "HTTPS",
-                };
-                egui::ComboBox::from_id_salt("proto_combo")
-                    .selected_text(proto_label)
-                    .width(80.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_value(
-                                &mut self.settings.proxy_protocol,
-                                ProxyProtocol::Socks5,
-                                "SOCKS5",
-                            )
-                            .changed()
-                        {
-                            self.clear_proxy_test();
-                            self.persist();
-                        }
-                        if ui
-                            .selectable_value(
-                                &mut self.settings.proxy_protocol,
-                                ProxyProtocol::Http,
-                                "HTTP",
-                            )
-                            .changed()
-                        {
-                            self.clear_proxy_test();
-                            self.persist();
-                        }
-                        if ui
-                            .selectable_value(
-                                &mut self.settings.proxy_protocol,
-                                ProxyProtocol::Https,
-                                "HTTPS",
-                            )
-                            .changed()
-                        {
-                            self.clear_proxy_test();
-                            self.persist();
-                        }
-                    });
-
-                let host_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.proxy_host)
-                        .hint_text("IP / host")
-                        .desired_width(120.0),
-                );
-                if host_resp.changed() {
-                    self.clear_proxy_test();
-                    self.persist();
+                ui.strong(self.active_proxy_display());
+                if ui.small_button("Manage").clicked() {
+                    self.active_tab = Tab::Proxies;
                 }
-                ui.label(":");
-                let port_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.port_text)
-                        .hint_text("Port")
-                        .desired_width(64.0),
-                );
-                if port_resp.changed() {
-                    let trimmed = self.port_text.trim();
-                    self.settings.proxy_port = trimmed.parse::<u16>().unwrap_or(0);
-                    self.clear_proxy_test();
-                    self.persist();
-                }
-
-                let auth_label = if self.settings.has_proxy_auth() {
-                    "Auth ✓"
-                } else {
-                    "Auth"
-                };
-                if ui
-                    .small_button(auth_label)
-                    .on_hover_text("Configure optional proxy username & password in Settings")
-                    .clicked()
-                {
-                    self.active_tab = Tab::Settings;
-                }
-
                 let test_label = if self.testing_proxy {
                     "Testing..."
                 } else {
@@ -1062,10 +2133,26 @@ impl HelmXApp {
                 };
                 if ui
                     .add_enabled(!self.testing_proxy, egui::Button::new(test_label).small())
-                    .on_hover_text("Check proxy connectivity, latency, and exit IP")
+                    .on_hover_text("Check active proxy connectivity, latency, and exit IP")
                     .clicked()
                 {
-                    self.start_proxy_test(ui.ctx().clone());
+                    let target_id = if self.settings.enable_proxy_failover {
+                        self.live_active_proxy
+                            .clone()
+                            .unwrap_or_else(|| "proxy-primary".to_string())
+                    } else {
+                        let sel = self.settings.active_proxy_id.trim();
+                        if sel.is_empty() {
+                            "proxy-primary".to_string()
+                        } else {
+                            sel.to_string()
+                        }
+                    };
+                    if let Some(cfg) = self.proxy_config_for_id(&target_id) {
+                        self.testing_proxy = true;
+                        self.proxy_test_result = None;
+                        self.proxy_test_rx = Some(spawn_proxy_test(cfg, ui.ctx().clone()));
+                    }
                 }
 
                 ui.separator();
@@ -1134,12 +2221,26 @@ impl HelmXApp {
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                let proxy_count = if self.settings.proxy_host.trim().is_empty()
+                    && self.settings.extra_proxies.is_empty()
+                {
+                    "Proxies".to_string()
+                } else {
+                    format!("Proxies ({})", 1 + self.settings.extra_proxies.len())
+                };
+                ui.selectable_value(&mut self.active_tab, Tab::Proxies, proxy_count);
                 ui.selectable_value(&mut self.active_tab, Tab::Rules, "Process Rules");
                 ui.selectable_value(
                     &mut self.active_tab,
                     Tab::TrafficRules,
                     format!("Host & Port ({})", self.settings.traffic_rules.len()),
                 );
+                let rs_label = if self.settings.rule_sets.is_empty() {
+                    "Rule Sets".to_string()
+                } else {
+                    format!("Rule Sets ({})", self.settings.rule_sets.len())
+                };
+                ui.selectable_value(&mut self.active_tab, Tab::RuleSets, rs_label);
                 ui.selectable_value(&mut self.active_tab, Tab::Processes, "Running Processes");
                 let conn_label = if self.runner.active_api().is_some()
                     && !self.connections_snapshot.connections.is_empty()
@@ -1302,12 +2403,22 @@ impl HelmXApp {
         });
         ui.add_space(4.0);
 
+        let mut edit_idx: Option<usize> = None;
         let mut remove_idx: Option<usize> = None;
         let mut changed = false;
+        let show_outbound_col = self.settings.routing_mode == RoutingMode::Whitelist
+            && (!self.settings.extra_proxies.is_empty()
+                || self
+                    .settings
+                    .rules
+                    .iter()
+                    .any(|r| !r.outbound_id.trim().is_empty()));
+        let extra_proxies_snapshot = self.settings.extra_proxies.clone();
+        let enable_failover = self.settings.enable_proxy_failover;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("rules_grid")
-                .num_columns(5)
+                .num_columns(if show_outbound_col { 6 } else { 5 })
                 .striped(true)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -1315,7 +2426,10 @@ impl HelmXApp {
                     ui.strong("Process");
                     ui.strong("Match By");
                     ui.strong("Path");
-                    ui.strong("");
+                    if show_outbound_col {
+                        ui.strong("Outbound");
+                    }
+                    ui.strong("Actions");
                     ui.end_row();
 
                     for idx in matched_indices {
@@ -1328,43 +2442,188 @@ impl HelmXApp {
                             MatchBy::Name => "Name",
                             MatchBy::FullPath => "Full Path",
                         };
-                        egui::ComboBox::from_id_salt(format!("match_{idx}"))
-                            .selected_text(match_label)
-                            .width(90.0)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_value(&mut rule.match_by, MatchBy::Name, "Name")
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                                if rule.path.is_some()
-                                    && ui
-                                        .selectable_value(
-                                            &mut rule.match_by,
-                                            MatchBy::FullPath,
-                                            "Full Path",
-                                        )
-                                        .changed()
-                                {
-                                    changed = true;
-                                }
-                            });
-                        show_path_cell(ui, rule.path.as_deref(), 50);
-                        if ui.button("Remove").clicked() {
-                            remove_idx = Some(idx);
+                        ui.label(egui::RichText::new(match_label).color(egui::Color32::LIGHT_GRAY));
+                        show_path_cell(ui, rule.path.as_deref(), 40);
+                        if show_outbound_col {
+                            let label = format_proxy_action_label(
+                                &rule.outbound_id,
+                                &extra_proxies_snapshot,
+                                enable_failover,
+                            );
+                            ui.colored_label(egui::Color32::from_rgb(56, 189, 248), label);
                         }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Edit").clicked() {
+                                edit_idx = Some(idx);
+                            }
+                            if ui.small_button("Del").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
                         ui.end_row();
                     }
                 });
         });
 
+        if let Some(idx) = edit_idx {
+            self.open_edit_proc_rule(idx);
+        }
         if let Some(idx) = remove_idx {
             self.settings.rules.remove(idx);
             changed = true;
         }
         if changed {
             self.persist();
+        }
+    }
+
+    fn open_edit_proc_rule(&mut self, idx: usize) {
+        if let Some(rule) = self.settings.rules.get(idx).cloned() {
+            self.draft_proc_path_text = rule.path.clone().unwrap_or_default();
+            self.draft_proc_rule = rule;
+            self.draft_proc_rule_error = None;
+            self.editing_proc_rule_idx = Some(idx);
+        }
+    }
+
+    fn render_process_rule_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_idx) = self.editing_proc_rule_idx else {
+            return;
+        };
+        let mut close_dialog = false;
+        let mut save_rule = false;
+
+        egui::Window::new("Edit Process Rule")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("process_rule_form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Enabled:");
+                        ui.checkbox(&mut self.draft_proc_rule.enabled, "");
+                        ui.end_row();
+
+                        ui.label("Process name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_proc_rule.name)
+                                .hint_text("e.g. firefox.exe")
+                                .desired_width(280.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Match by:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_proc_rule.match_by,
+                                MatchBy::Name,
+                                "Name",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_proc_rule.match_by,
+                                MatchBy::FullPath,
+                                "Full Path",
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label("Path:");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_proc_path_text)
+                                    .hint_text("Optional (required for Full Path)")
+                                    .desired_width(210.0),
+                            );
+                            if ui.button("Browse...").clicked() {
+                                let mut dialog = rfd::FileDialog::new();
+                                if cfg!(windows) {
+                                    dialog = dialog.add_filter("Executable", &["exe"]);
+                                }
+                                if let Some(path) = dialog.pick_file() {
+                                    self.draft_proc_path_text =
+                                        path.to_string_lossy().to_string();
+                                    if self.draft_proc_rule.name.trim().is_empty()
+                                        && let Some(file_name) =
+                                            path.file_name().and_then(|s| s.to_str())
+                                    {
+                                        self.draft_proc_rule.name = file_name.to_string();
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        if self.settings.routing_mode == RoutingMode::Whitelist
+                            && (!self.settings.extra_proxies.is_empty()
+                                || !self.draft_proc_rule.outbound_id.trim().is_empty())
+                        {
+                            ui.label("Outbound:");
+                            Self::render_outbound_selector(
+                                ui,
+                                "proc_dialog_outbound_combo",
+                                &self.settings.proxy_host,
+                                self.settings.proxy_port,
+                                &self.settings.extra_proxies,
+                                self.settings.enable_proxy_failover,
+                                &mut self.draft_proc_rule.outbound_id,
+                            );
+                            ui.end_row();
+                        }
+                    });
+
+                if let Some(err) = &self.draft_proc_rule_error {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(err)
+                                .color(egui::Color32::from_rgb(240, 98, 98))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save Rule").clicked() {
+                        save_rule = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+
+        if save_rule {
+            let clean_name = self.draft_proc_rule.name.trim().to_string();
+            let clean_path = self.draft_proc_path_text.trim().to_string();
+            if clean_name.is_empty() {
+                self.draft_proc_rule_error = Some("Process name cannot be empty.".to_string());
+            } else if self.draft_proc_rule.match_by == MatchBy::FullPath && clean_path.is_empty() {
+                self.draft_proc_rule_error =
+                    Some("Path is required when Match by is set to Full Path.".to_string());
+            } else if target_idx < self.settings.rules.len() {
+                let mut updated = self.draft_proc_rule.clone();
+                updated.name = clean_name;
+                updated.path = if clean_path.is_empty() {
+                    None
+                } else {
+                    Some(clean_path)
+                };
+                self.settings.rules[target_idx] = updated;
+                self.persist();
+                self.status_message = Some(("Process rule saved.".to_string(), false));
+                close_dialog = true;
+            } else {
+                close_dialog = true;
+            }
+        }
+        if close_dialog {
+            self.editing_proc_rule_idx = None;
+            self.draft_proc_rule_error = None;
         }
     }
 
@@ -1525,6 +2784,26 @@ impl HelmXApp {
                     )
                     .wrap(),
                 );
+                if let Some(check) = &self.last_check
+                    && !check.rule_set_updates.is_empty()
+                {
+                    let rs_tags = check
+                        .rule_set_updates
+                        .iter()
+                        .map(|u| u.tag.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "Local rule set updates available: {rs_tags}"
+                            ))
+                            .color(egui::Color32::from_rgb(252, 211, 77))
+                            .small(),
+                        )
+                        .wrap(),
+                    );
+                }
             }
             if ui
                 .checkbox(
@@ -1552,6 +2831,20 @@ impl HelmXApp {
                 {
                     self.start_helmx_update(ui.ctx().clone(), ver, url, name);
                 }
+                let rs_has_updates = self
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|c| !c.rule_set_updates.is_empty());
+                if rs_has_updates
+                    && ui
+                        .add_enabled(
+                            self.rule_set_dl_rx.is_none(),
+                            egui::Button::new("Update Rule Sets"),
+                        )
+                        .clicked()
+                {
+                    self.start_rule_set_updates(ui.ctx().clone());
+                }
                 if find_sing_box_binary(&self.base_dir).is_none() {
                     if ui
                         .add_enabled(!busy, egui::Button::new("Download sing-box"))
@@ -1570,98 +2863,128 @@ impl HelmXApp {
 
             ui.add_space(12.0);
             ui.separator();
-            ui.heading("Proxy Authentication (Optional)");
+            ui.heading("Proxies");
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Username:");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.settings.proxy_username)
-                            .hint_text("Optional")
-                            .desired_width(180.0),
-                    )
-                    .changed()
-                {
-                    self.clear_proxy_test();
-                    changed = true;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Proxy servers, authentication, live tests, and failover are managed in the Proxies tab.");
+                if ui.small_button("Open Proxies Tab").clicked() {
+                    self.active_tab = Tab::Proxies;
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("Password:");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.settings.proxy_password)
-                            .password(!self.show_proxy_password)
-                            .hint_text("Optional")
-                            .desired_width(180.0),
-                    )
-                    .changed()
-                {
-                    self.clear_proxy_test();
-                    changed = true;
-                }
-                let toggle_label = if self.show_proxy_password {
-                    "Hide"
-                } else {
-                    "Show"
-                };
-                if ui.small_button(toggle_label).clicked() {
-                    self.show_proxy_password = !self.show_proxy_password;
-                }
-                if ui
-                    .add_enabled(
-                        self.settings.has_proxy_auth(),
-                        egui::Button::new("Clear").small(),
-                    )
-                    .clicked()
-                {
-                    self.settings.proxy_username.clear();
-                    self.settings.proxy_password.clear();
-                    self.show_proxy_password = false;
-                    self.clear_proxy_test();
-                    changed = true;
-                }
-            });
-            if !self.settings.proxy_password.is_empty()
-                && self.settings.proxy_username.trim().is_empty()
-            {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new("Username is required when a password is set.")
-                            .color(egui::Color32::from_rgb(240, 98, 98))
-                            .small(),
-                    )
-                    .wrap(),
-                );
-            }
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Stored locally in config/rules.json (gitignored). If TUN is running, click Apply & Restart after changing credentials.",
-                    )
-                    .color(egui::Color32::GRAY)
-                    .small(),
-                )
-                .wrap(),
-            );
 
             ui.add_space(12.0);
             ui.separator();
             ui.heading("TUN & DNS");
             ui.add_space(6.0);
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("TUN interface name:");
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.settings.tun_interface_name)
-                            .desired_width(200.0),
+                            .desired_width(160.0),
                     )
                     .changed()
                 {
                     changed = true;
                 }
+                ui.separator();
+                ui.label("Stack:");
+                egui::ComboBox::from_id_salt("tun_stack_combo")
+                    .selected_text(self.settings.tun_stack.label())
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for st in [TunStack::Mixed, TunStack::System, TunStack::Gvisor] {
+                            if ui
+                                .selectable_value(&mut self.settings.tun_stack, st, st.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label("MTU:");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.tun_mtu_text).desired_width(64.0))
+                    .changed()
+                {
+                    if let Ok(mtu) = self.tun_mtu_text.trim().parse::<u16>()
+                        && (1280..=9000).contains(&mtu)
+                    {
+                        self.settings.tun_mtu = mtu;
+                        changed = true;
+                    }
+                }
             });
+            let mtu_invalid = self
+                .tun_mtu_text
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .is_none_or(|m| !(1280..=9000).contains(&m));
+            if mtu_invalid {
+                ui.colored_label(
+                    egui::Color32::from_rgb(240, 98, 98),
+                    "TUN MTU must be a number between 1280 and 9000.",
+                );
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Log level:");
+                egui::ComboBox::from_id_salt("core_log_level_combo")
+                    .selected_text(self.settings.log_level.label())
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for lvl in [
+                            CoreLogLevel::Debug,
+                            CoreLogLevel::Info,
+                            CoreLogLevel::Warn,
+                            CoreLogLevel::Error,
+                        ] {
+                            if ui
+                                .selectable_value(&mut self.settings.log_level, lvl, lvl.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label("DNS strategy:");
+                egui::ComboBox::from_id_salt("dns_strategy_combo")
+                    .selected_text(self.settings.dns_strategy.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for strat in [
+                            DnsStrategy::PreferIpv4,
+                            DnsStrategy::PreferIpv6,
+                            DnsStrategy::Ipv4Only,
+                            DnsStrategy::Ipv6Only,
+                        ] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.settings.dns_strategy,
+                                    strat,
+                                    strat.label(),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+
+            if ui
+                .checkbox(
+                    &mut self.settings.enable_ipv6,
+                    "Enable IPv6 on TUN (adds fdfe:dcba:9876::1/126)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
 
             ui.horizontal(|ui| {
                 ui.label("DNS mode:");
@@ -1809,6 +3132,67 @@ impl HelmXApp {
             {
                 changed = true;
             }
+            if ui
+                .checkbox(
+                    &mut self.settings.enable_kill_switch,
+                    "Enable Kill Switch (sing-box level — block unmatched non-Direct traffic)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "In Whitelist mode, traffic not matching Direct/exclusions or Proxy rules is rejected instead of falling back to direct. In Blacklist mode, unmatched traffic fails closed on the proxy (and UDP/443 QUIC is rejected on HTTP/HTTPS proxies). Full blocking while HelmX is closed requires an OS firewall (WFP / nftables / pf).",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .small(),
+                )
+                .wrap(),
+            );
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.heading("Startup");
+            ui.add_space(4.0);
+            if autostart::is_supported() {
+                if ui
+                    .checkbox(
+                        &mut self.settings.start_on_login,
+                        "Start HelmX on OS login (app only)",
+                    )
+                    .changed()
+                {
+                    let target = self.settings.start_on_login;
+                    match autostart::set_enabled(target) {
+                        Ok(()) => {
+                            changed = true;
+                            self.status_message = Some((
+                                if target {
+                                    "Enabled start on OS login.".to_string()
+                                } else {
+                                    "Disabled start on OS login.".to_string()
+                                },
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            self.settings.start_on_login = !target;
+                            self.status_message = Some((err, true));
+                        }
+                    }
+                }
+            }
+            if ui
+                .checkbox(
+                    &mut self.settings.auto_start_tun,
+                    "Auto-start TUN on launch (when proxy IP & port are configured)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
 
             ui.add_space(12.0);
             ui.separator();
@@ -1884,21 +3268,29 @@ impl HelmXApp {
                                 ImportedData::Full(s) => s
                                     .traffic_rules
                                     .iter()
-                                    .try_for_each(validate_traffic_rule),
+                                    .try_for_each(validate_traffic_rule)
+                                    .and_then(|()| {
+                                        s.rule_sets.iter().try_for_each(validate_rule_set)
+                                    })
+                                    .and_then(|()| {
+                                        s.extra_proxies
+                                            .iter()
+                                            .try_for_each(validate_proxy_endpoint)
+                                    }),
                                 ImportedData::RulesOnly(r) => r
                                     .traffic_rules
                                     .iter()
-                                    .try_for_each(validate_traffic_rule),
+                                    .try_for_each(validate_traffic_rule)
+                                    .and_then(|()| {
+                                        r.rule_sets.iter().try_for_each(validate_rule_set)
+                                    }),
                             };
                             match validation {
                                 Ok(()) => match imported {
                                     ImportedData::Full(s) => {
                                         self.settings = *s;
-                                        self.port_text = if self.settings.proxy_port > 0 {
-                                            self.settings.proxy_port.to_string()
-                                        } else {
-                                            String::new()
-                                        };
+                                        self.tun_mtu_text = self.settings.tun_mtu.to_string();
+                                        self.proxy_test_states.clear();
                                         self.clear_proxy_test();
                                         changed = true;
                                         self.status_message = Some((
@@ -1909,6 +3301,9 @@ impl HelmXApp {
                                     ImportedData::RulesOnly(r) => {
                                         self.settings.traffic_rules = r.traffic_rules;
                                         self.settings.rules = r.rules;
+                                        if !r.rule_sets.is_empty() {
+                                            self.settings.rule_sets = r.rule_sets;
+                                        }
                                         changed = true;
                                         self.status_message = Some((
                                             format!("Imported rules from {}", path.display()),
@@ -2784,12 +4179,21 @@ impl HelmXApp {
                         };
                         ui.label(proto);
 
-                        let (action_text, action_color) = match rule.action {
-                            RuleAction::Proxy => ("Proxy", egui::Color32::from_rgb(56, 189, 248)),
-                            RuleAction::Direct => ("Direct", egui::Color32::from_rgb(76, 209, 128)),
-                            RuleAction::Block => ("Block", egui::Color32::from_rgb(240, 98, 98)),
+                        let action_label = match rule.action {
+                            RuleAction::Proxy => format_proxy_action_label(
+                                &rule.outbound_id,
+                                &self.settings.extra_proxies,
+                                self.settings.enable_proxy_failover,
+                            ),
+                            RuleAction::Direct => "Direct".to_string(),
+                            RuleAction::Block => "Block".to_string(),
                         };
-                        ui.colored_label(action_color, action_text);
+                        let action_color = match rule.action {
+                            RuleAction::Proxy => egui::Color32::from_rgb(56, 189, 248),
+                            RuleAction::Direct => egui::Color32::from_rgb(76, 209, 128),
+                            RuleAction::Block => egui::Color32::from_rgb(240, 98, 98),
+                        };
+                        ui.colored_label(action_color, action_label);
 
                         ui.horizontal(|ui| {
                             if ui
@@ -2858,6 +4262,523 @@ impl HelmXApp {
         }
         if changed {
             self.persist();
+        }
+    }
+
+    fn render_rule_sets_tab(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "GeoIP / GeoSite rule sets (.srs or .json), evaluated after Host & Port rules and before Process Rules.",
+                )
+                .color(egui::Color32::LIGHT_GRAY),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ New Rule Set").clicked() {
+                self.open_new_rule_set();
+            }
+            if ui
+                .button("+ Iran Bypass (GeoSite + GeoIP)")
+                .on_hover_text("Add geosite-ir.srs and geoip-ir.srs routed Direct")
+                .clicked()
+            {
+                let a = self.add_preset_rule_set(preset_iran_geosite());
+                let b = self.add_preset_rule_set(preset_iran_geoip());
+                if a || b {
+                    self.persist();
+                    self.status_message = Some((
+                        "Added Iran Bypass rule sets. Click Apply & Restart to activate."
+                            .to_string(),
+                        false,
+                    ));
+                } else {
+                    self.status_message =
+                        Some(("Iran Bypass rule sets are already added.".to_string(), false));
+                }
+            }
+            if ui
+                .button("+ Block Ads")
+                .on_hover_text("Add geosite-category-ads-all.srs with action Block")
+                .clicked()
+            {
+                if self.add_preset_rule_set(preset_block_ads()) {
+                    self.persist();
+                    self.status_message = Some((
+                        "Added Block Ads rule set. Click Apply & Restart to activate."
+                            .to_string(),
+                        false,
+                    ));
+                } else {
+                    self.status_message =
+                        Some(("Block Ads rule set is already added.".to_string(), false));
+                }
+            }
+            if ui.button("Check Config").clicked() && self.validate_proxy_input().is_ok() {
+                self.persist();
+                match self.runner.check_config(&self.base_dir, &self.settings) {
+                    Ok(msg) => self.status_message = Some((msg, false)),
+                    Err(e) => self.status_message = Some((e, true)),
+                }
+            }
+            if let Some(tag) = self.rule_set_downloading_tag.as_deref() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(56, 189, 248),
+                    format!("Downloading {tag}..."),
+                );
+            }
+        });
+        ui.add_space(6.0);
+        ui.separator();
+
+        if self.settings.rule_sets.is_empty() {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(
+                    "No rule sets configured yet. Use '+ Iran Bypass (GeoSite + GeoIP)', '+ Block Ads', or '+ New Rule Set'.",
+                )
+                .wrap(),
+            );
+            return;
+        }
+
+        let len = self.settings.rule_sets.len();
+        let mut changed = false;
+        let mut edit_idx: Option<usize> = None;
+        let mut remove_idx: Option<usize> = None;
+        let mut move_swap: Option<(usize, usize)> = None;
+        let mut download_idx: Option<usize> = None;
+        let downloading = self.rule_set_dl_rx.is_some();
+        let outdated_tags: Vec<String> = self
+            .last_check
+            .as_ref()
+            .map(|c| c.rule_set_updates.iter().map(|u| u.tag.clone()).collect())
+            .unwrap_or_default();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("rule_sets_grid")
+                .num_columns(8)
+                .striped(true)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("On");
+                    ui.strong("Tag");
+                    ui.strong("Name");
+                    ui.strong("Type");
+                    ui.strong("Source");
+                    ui.strong("Action");
+                    ui.strong("DNS");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    for (idx, rs) in self.settings.rule_sets.iter_mut().enumerate() {
+                        if ui.checkbox(&mut rs.enabled, "").changed() {
+                            changed = true;
+                        }
+                        show_path_cell(ui, Some(rs.tag.trim()), 18);
+                        let name_display = if rs.name.trim().is_empty() {
+                            "—"
+                        } else {
+                            rs.name.trim()
+                        };
+                        show_path_cell(ui, Some(name_display), 22);
+                        let src_type = match rs.source_type {
+                            RuleSetSourceType::Remote => "Remote",
+                            RuleSetSourceType::Local => "Local",
+                        };
+                        ui.label(src_type);
+                        show_path_cell(ui, Some(rs.path_or_url.trim()), 30);
+
+                        let action_label = match rs.action {
+                            RuleAction::Proxy => format_proxy_action_label(
+                                &rs.outbound_id,
+                                &self.settings.extra_proxies,
+                                self.settings.enable_proxy_failover,
+                            ),
+                            RuleAction::Direct => "Direct".to_string(),
+                            RuleAction::Block => "Block".to_string(),
+                        };
+                        let action_color = match rs.action {
+                            RuleAction::Proxy => egui::Color32::from_rgb(56, 189, 248),
+                            RuleAction::Direct => egui::Color32::from_rgb(76, 209, 128),
+                            RuleAction::Block => egui::Color32::from_rgb(240, 98, 98),
+                        };
+                        ui.colored_label(action_color, action_label);
+                        ui.label(if rs.apply_to_dns { "Yes" } else { "No" });
+
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                .clicked()
+                            {
+                                move_swap = Some((idx, idx - 1));
+                            }
+                            if ui
+                                .add_enabled(idx + 1 < len, egui::Button::new("↓").small())
+                                .clicked()
+                            {
+                                move_swap = Some((idx, idx + 1));
+                            }
+                            if rs.source_type == RuleSetSourceType::Remote
+                                && ui
+                                    .add_enabled(!downloading, egui::Button::new("Save").small())
+                                    .on_hover_text(
+                                        "Download this remote rule set locally into config/rule-sets/",
+                                    )
+                                    .clicked()
+                            {
+                                download_idx = Some(idx);
+                            } else if rs.source_type == RuleSetSourceType::Local
+                                && !rs.source_url.trim().is_empty()
+                            {
+                                let is_outdated = outdated_tags
+                                    .iter()
+                                    .any(|t| t.eq_ignore_ascii_case(rs.tag.trim()));
+                                let btn = if is_outdated {
+                                    egui::Button::new(
+                                        egui::RichText::new("Update")
+                                            .color(egui::Color32::from_rgb(20, 16, 4))
+                                            .small(),
+                                    )
+                                    .fill(egui::Color32::from_rgb(245, 190, 75))
+                                } else {
+                                    egui::Button::new("Update").small()
+                                };
+                                let tip = if is_outdated {
+                                    "A newer version is available — click to download"
+                                } else {
+                                    "Re-download from the saved source URL"
+                                };
+                                if ui.add_enabled(!downloading, btn).on_hover_text(tip).clicked() {
+                                    download_idx = Some(idx);
+                                }
+                            }
+                            if ui.small_button("Edit").clicked() {
+                                edit_idx = Some(idx);
+                            }
+                            if ui.small_button("Del").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some((a, b)) = move_swap {
+            self.settings.rule_sets.swap(a, b);
+            changed = true;
+        }
+        if let Some(idx) = remove_idx {
+            self.settings.rule_sets.remove(idx);
+            changed = true;
+        }
+        if let Some(idx) = download_idx
+            && let Some(rs) = self.settings.rule_sets.get(idx).cloned()
+        {
+            let dl_url = if rs.source_type == RuleSetSourceType::Remote {
+                rs.path_or_url.clone()
+            } else {
+                rs.source_url.clone()
+            };
+            self.rule_set_downloading_tag = Some(rs.tag.clone());
+            self.rule_set_dl_rx = Some(spawn_rule_set_download(
+                self.base_dir.clone(),
+                rs.tag,
+                dl_url,
+                rs.use_proxy_for_download,
+                self.proxy_config(),
+                ui.ctx().clone(),
+            ));
+        }
+        if let Some(idx) = edit_idx {
+            self.open_edit_rule_set(idx);
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn render_rule_set_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_idx) = self.editing_rule_set_idx else {
+            return;
+        };
+        let title = if target_idx.is_some() {
+            "Edit Rule Set"
+        } else {
+            "New Rule Set"
+        };
+
+        let mut close_dialog = false;
+        let mut save_rs = false;
+        let mut download_draft = false;
+        let downloading = self.rule_set_dl_rx.is_some();
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("rule_set_form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Enabled:");
+                        ui.checkbox(&mut self.draft_rule_set.enabled, "");
+                        ui.end_row();
+
+                        ui.label("Tag:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_rule_set.tag)
+                                .hint_text("e.g. geosite-ir or geoip-ir")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_rule_set.name)
+                                .hint_text("Optional display label")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Source type:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_rule_set.source_type,
+                                RuleSetSourceType::Remote,
+                                "Remote URL",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.source_type,
+                                RuleSetSourceType::Local,
+                                "Local file",
+                            );
+                        });
+                        ui.end_row();
+
+                        let src_label = match self.draft_rule_set.source_type {
+                            RuleSetSourceType::Remote => "URL:",
+                            RuleSetSourceType::Local => "File path:",
+                        };
+                        ui.label(src_label);
+                        ui.horizontal(|ui| {
+                            let hint = match self.draft_rule_set.source_type {
+                                RuleSetSourceType::Remote => {
+                                    "https://raw.githubusercontent.com/.../geosite-ir.srs"
+                                }
+                                RuleSetSourceType::Local => "Path to .srs or .json file",
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_rule_set.path_or_url)
+                                    .hint_text(hint)
+                                    .desired_width(250.0),
+                            );
+                            match self.draft_rule_set.source_type {
+                                RuleSetSourceType::Local => {
+                                    if ui.button("Browse...").clicked()
+                                        && let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Rule Set", &["srs", "json"])
+                                            .pick_file()
+                                    {
+                                        self.draft_rule_set.path_or_url =
+                                            path.to_string_lossy().to_string();
+                                    }
+                                }
+                                RuleSetSourceType::Remote => {
+                                    if ui
+                                        .add_enabled(!downloading, egui::Button::new("Save Local"))
+                                        .on_hover_text(
+                                            "Download file to config/rule-sets/ and switch to Local",
+                                        )
+                                        .clicked()
+                                    {
+                                        download_draft = true;
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Action:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Direct,
+                                "Direct",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Proxy,
+                                "Proxy",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Block,
+                                "Block",
+                            );
+                        });
+                        ui.end_row();
+
+                        if self.draft_rule_set.action == RuleAction::Proxy
+                            && (!self.settings.extra_proxies.is_empty()
+                                || !self.draft_rule_set.outbound_id.trim().is_empty())
+                        {
+                            ui.label("Outbound:");
+                            Self::render_outbound_selector(
+                                ui,
+                                "rule_set_outbound_combo",
+                                &self.settings.proxy_host,
+                                self.settings.proxy_port,
+                                &self.settings.extra_proxies,
+                                self.settings.enable_proxy_failover,
+                                &mut self.draft_rule_set.outbound_id,
+                            );
+                            ui.end_row();
+                        }
+
+                        ui.label("DNS rules:");
+                        ui.checkbox(
+                            &mut self.draft_rule_set.apply_to_dns,
+                            "Apply in dns.rules (use for GeoSite, leave off for GeoIP)",
+                        );
+                        ui.end_row();
+
+                        if self.draft_rule_set.source_type == RuleSetSourceType::Remote
+                            || !self.draft_rule_set.source_url.trim().is_empty()
+                        {
+                            ui.label("Download:");
+                            ui.checkbox(
+                                &mut self.draft_rule_set.use_proxy_for_download,
+                                "Use upstream proxy (download_detour: proxy-out)",
+                            );
+                            ui.end_row();
+                        }
+
+                        if self.draft_rule_set.source_type == RuleSetSourceType::Remote {
+                            ui.label("Update interval:");
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.draft_rule_set.update_interval,
+                                )
+                                .hint_text("e.g. 1d, 7d")
+                                .desired_width(100.0),
+                            );
+                            ui.end_row();
+                        } else if !self.draft_rule_set.source_url.trim().is_empty() {
+                            ui.label("Source URL:");
+                            ui.horizontal(|ui| {
+                                let url_text = self.draft_rule_set.source_url.clone();
+                                show_path_cell(ui, Some(url_text.as_str()), 34);
+                                if ui
+                                    .add_enabled(!downloading, egui::Button::new("Update").small())
+                                    .on_hover_text("Re-download from this URL into config/rule-sets/")
+                                    .clicked()
+                                {
+                                    download_draft = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+
+                if let Some(err) = &self.draft_rule_set_error {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(err)
+                                .color(egui::Color32::from_rgb(240, 98, 98))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save Rule Set").clicked() {
+                        save_rs = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+
+        if download_draft {
+            let mut check_rs = self.draft_rule_set.clone();
+            let dl_url = if check_rs.source_type == RuleSetSourceType::Remote {
+                check_rs.path_or_url.clone()
+            } else {
+                check_rs.source_type = RuleSetSourceType::Remote;
+                check_rs.path_or_url = check_rs.source_url.clone();
+                check_rs.source_url.clone()
+            };
+            match validate_rule_set(&check_rs) {
+                Ok(()) => {
+                    self.draft_rule_set_error = None;
+                    self.rule_set_downloading_tag = Some(check_rs.tag.clone());
+                    self.rule_set_dl_rx = Some(spawn_rule_set_download(
+                        self.base_dir.clone(),
+                        check_rs.tag,
+                        dl_url,
+                        check_rs.use_proxy_for_download,
+                        self.proxy_config(),
+                        ctx.clone(),
+                    ));
+                }
+                Err(err) => {
+                    self.draft_rule_set_error = Some(err);
+                }
+            }
+        }
+        if save_rs {
+            match validate_rule_set(&self.draft_rule_set) {
+                Ok(()) => {
+                    let clean_tag = self.draft_rule_set.tag.trim().to_string();
+                    let dup = self
+                        .settings
+                        .rule_sets
+                        .iter()
+                        .enumerate()
+                        .any(|(i, existing)| {
+                            target_idx != Some(i)
+                                && existing.tag.trim().eq_ignore_ascii_case(&clean_tag)
+                        });
+                    if dup {
+                        self.draft_rule_set_error =
+                            Some(format!("A rule set with tag '{clean_tag}' already exists."));
+                    } else {
+                        let mut rs = self.draft_rule_set.clone();
+                        rs.tag = clean_tag;
+                        rs.path_or_url = rs.path_or_url.trim().to_string();
+                        rs.update_interval = rs.update_interval.trim().to_string();
+                        match target_idx {
+                            Some(idx) if idx < self.settings.rule_sets.len() => {
+                                self.settings.rule_sets[idx] = rs;
+                            }
+                            _ => {
+                                self.settings.rule_sets.push(rs);
+                            }
+                        }
+                        self.persist();
+                        self.status_message = Some(("Rule set saved.".to_string(), false));
+                        close_dialog = true;
+                    }
+                }
+                Err(err) => {
+                    self.draft_rule_set_error = Some(err);
+                }
+            }
+        }
+        if close_dialog {
+            self.editing_rule_set_idx = None;
+            self.draft_rule_set_error = None;
         }
     }
 
@@ -2938,6 +4859,23 @@ impl HelmXApp {
                             ui.radio_value(&mut self.draft_rule.action, RuleAction::Block, "Block");
                         });
                         ui.end_row();
+
+                        if self.draft_rule.action == RuleAction::Proxy
+                            && (!self.settings.extra_proxies.is_empty()
+                                || !self.draft_rule.outbound_id.trim().is_empty())
+                        {
+                            ui.label("Outbound:");
+                            Self::render_outbound_selector(
+                                ui,
+                                "traffic_rule_outbound_combo",
+                                &self.settings.proxy_host,
+                                self.settings.proxy_port,
+                                &self.settings.extra_proxies,
+                                self.settings.enable_proxy_failover,
+                                &mut self.draft_rule.outbound_id,
+                            );
+                            ui.end_row();
+                        }
                     });
 
                 ui.add_space(4.0);
@@ -3009,7 +4947,7 @@ impl HelmXApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label("Do you want to minimize HelmX to the Windows System Tray or exit completely?");
+                ui.label("Do you want to minimize HelmX to the System Tray or exit completely?");
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.remember_close_choice, "Remember my choice");
                 ui.add_space(10.0);
@@ -3021,7 +4959,7 @@ impl HelmXApp {
                         }
                         self.show_close_dialog = false;
                         self.remember_close_choice = false;
-                        self.tray.hide_main_window();
+                        self.tray.hide_main_window_ctx(ctx);
                     }
                     if ui.button("Exit").clicked() {
                         if self.remember_close_choice {
@@ -3056,10 +4994,49 @@ impl eframe::App for HelmXApp {
                 }
                 Some(started) if started.elapsed() >= Duration::from_millis(300) => {
                     self.startup_checks_done = true;
-                    if find_sing_box_binary(&self.base_dir).is_none() {
+                    if self.settings.start_on_login {
+                        match autostart::sync_if_enabled(true) {
+                            Ok(true) => {
+                                self.status_message = Some((
+                                    "Updated login autostart path to current executable."
+                                        .to_string(),
+                                    false,
+                                ));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                if self.elevated {
+                                    self.status_message = Some((err, true));
+                                }
+                            }
+                        }
+                    }
+                    let core_present = find_sing_box_binary(&self.base_dir).is_some();
+                    if !core_present {
                         self.start_sing_box_download(ui.ctx().clone(), None, None);
-                    } else if self.settings.auto_check_updates {
-                        self.start_update_check(ui.ctx().clone());
+                    } else {
+                        if self.settings.auto_check_updates {
+                            self.start_update_check(ui.ctx().clone());
+                        }
+                        if self.settings.auto_start_tun
+                            && !self.runner.is_running()
+                            && !self.settings.proxy_host.trim().is_empty()
+                            && self.settings.proxy_port > 0
+                        {
+                            match self.runner.start(&self.base_dir, &self.settings) {
+                                Ok(()) => {
+                                    self.status_message =
+                                        Some(("TUN auto-started.".to_string(), false));
+                                }
+                                Err(_) => {
+                                    self.status_message = Some((
+                                        "Auto-start TUN failed. See error details above."
+                                            .to_string(),
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
                 Some(_) => {
@@ -3070,7 +5047,72 @@ impl eframe::App for HelmXApp {
 
         self.poll_updates(ui.ctx());
         self.poll_proxy_test();
+        self.poll_proxy_tests_batch();
+        self.poll_live_active_proxy(ui.ctx());
+        self.poll_rule_set_download(ui.ctx());
         self.poll_connections(ui.ctx());
+        self.tray.poll_events(ui.ctx());
+        for action in self.tray.drain_actions() {
+            match action {
+                TrayAction::ToggleTun => {
+                    if self.runner.is_running() {
+                        self.runner.stop();
+                        self.status_message = Some(("TUN stopped from tray.".to_string(), false));
+                    } else if self.validate_proxy_input().is_ok() {
+                        self.persist();
+                        match self.runner.start(&self.base_dir, &self.settings) {
+                            Ok(()) => {
+                                self.status_message =
+                                    Some(("TUN started from tray.".to_string(), false));
+                            }
+                            Err(_) => {
+                                self.status_message = Some((
+                                    "Failed to start TUN from tray. See error details."
+                                        .to_string(),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
+                }
+                TrayAction::SetWhitelist | TrayAction::SetBlacklist => {
+                    let target_mode = if action == TrayAction::SetWhitelist {
+                        RoutingMode::Whitelist
+                    } else {
+                        RoutingMode::Blacklist
+                    };
+                    if self.settings.routing_mode != target_mode {
+                        self.settings.routing_mode = target_mode;
+                        self.persist();
+                        if self.runner.is_running() && self.validate_proxy_input().is_ok() {
+                            match self.runner.start(&self.base_dir, &self.settings) {
+                                Ok(()) => {
+                                    let label = if target_mode == RoutingMode::Whitelist {
+                                        "Whitelist"
+                                    } else {
+                                        "Blacklist"
+                                    };
+                                    self.status_message = Some((
+                                        format!("Switched mode to {label} and restarted TUN."),
+                                        false,
+                                    ));
+                                }
+                                Err(_) => {
+                                    self.status_message = Some((
+                                        "Failed to restart TUN after mode switch.".to_string(),
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.tray.set_status(
+            self.runner.is_running(),
+            self.settings.routing_mode == RoutingMode::Whitelist,
+        );
 
         let tray_tip = match self.runner.state() {
             EngineState::Running { pid, .. } => format!("HelmX - Running (PID {pid})"),
@@ -3094,7 +5136,7 @@ impl eframe::App for HelmXApp {
                     }
                     CloseBehavior::MinimizeToTray => {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                        self.tray.hide_main_window();
+                        self.tray.hide_main_window_ctx(ui.ctx());
                         return;
                     }
                     CloseBehavior::Ask => {
@@ -3105,7 +5147,12 @@ impl eframe::App for HelmXApp {
             }
         }
 
-        if self.runner.is_running() || self.active_download.is_some() || self.checking_updates {
+        if self.runner.is_running()
+            || self.active_download.is_some()
+            || self.checking_updates
+            || self.rule_set_dl_rx.is_some()
+            || !self.proxy_test_inflight.is_empty()
+        {
             let interval = if self.active_tab == Tab::Connections
                 && self.runner.active_api().is_some()
                 && !self.connections_paused
@@ -3121,17 +5168,51 @@ impl eframe::App for HelmXApp {
         self.render_footer(ui);
 
         egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
+            Tab::Proxies => self.render_proxies_tab(ui),
             Tab::Rules => self.render_rules_tab(ui),
             Tab::TrafficRules => self.render_traffic_rules_tab(ui),
+            Tab::RuleSets => self.render_rule_sets_tab(ui),
             Tab::Processes => self.render_processes_tab(ui),
             Tab::Connections => self.render_connections_tab(ui),
             Tab::Settings => self.render_settings_tab(ui),
             Tab::Logs => self.render_logs_tab(ui),
         });
 
+        self.render_process_rule_dialog(ui.ctx());
         self.render_traffic_rule_dialog(ui.ctx());
+        self.render_rule_set_dialog(ui.ctx());
+        self.render_proxy_endpoint_dialog(ui.ctx());
         self.render_close_dialog(ui.ctx());
     }
+}
+
+fn format_proxy_action_label(
+    outbound_id: &str,
+    extra_proxies: &[ProxyEndpoint],
+    enable_failover: bool,
+) -> String {
+    let trimmed = outbound_id.trim();
+    if trimmed.is_empty() {
+        if enable_failover && extra_proxies.iter().any(|p| p.enabled) {
+            return "Proxy (Auto)".to_string();
+        }
+        return "Proxy".to_string();
+    }
+    if trimmed == "proxy-primary" {
+        return "Proxy (Main)".to_string();
+    }
+    if let Some(ep) = extra_proxies
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+    {
+        let label = if ep.name.trim().is_empty() {
+            ep.id.trim()
+        } else {
+            ep.name.trim()
+        };
+        return format!("Proxy ({label})");
+    }
+    format!("Proxy ({trimmed}?)")
 }
 
 fn collect_connection_process_counts(connections: &[LiveConnection]) -> Vec<(String, usize)> {
@@ -3255,6 +5336,7 @@ mod tests {
             name: "Chrome.exe".into(),
             path: None,
             match_by: MatchBy::Name,
+            outbound_id: String::new(),
         }];
         assert!(is_process_in_rules(
             &rules,
@@ -3271,6 +5353,7 @@ mod tests {
             name: "app.exe".into(),
             path: Some("C:\\DirA\\app.exe".into()),
             match_by: MatchBy::FullPath,
+            outbound_id: String::new(),
         }];
         assert!(is_process_in_rules(
             &rules,
@@ -3292,6 +5375,7 @@ mod tests {
             name: "tool.exe".into(),
             path: None,
             match_by: MatchBy::FullPath,
+            outbound_id: String::new(),
         }];
         assert!(is_process_in_rules(
             &rules,

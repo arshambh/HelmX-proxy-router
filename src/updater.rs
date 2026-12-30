@@ -1,4 +1,4 @@
-use crate::models::{ProxyProtocol, find_sing_box_binary, sing_box_binary_name};
+use crate::models::{ProxyProtocol, find_sing_box_binary, rule_sets_dir, sing_box_binary_name};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -31,6 +31,24 @@ pub struct UpdateCheckResult {
     pub sing_box_latest: Option<String>,
     pub sing_box_asset_url: Option<String>,
     pub sing_box_error: Option<String>,
+    pub rule_set_updates: Vec<RuleSetUpdateAvailable>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalRuleSetCheck {
+    pub tag: String,
+    pub source_url: String,
+    pub local_path: PathBuf,
+    pub use_proxy: bool,
+    pub etag: String,
+    pub last_modified: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuleSetUpdateAvailable {
+    pub tag: String,
+    pub source_url: String,
+    pub use_proxy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +101,209 @@ fn validate_proxy_test_url(proxy: &ProxyConfig) -> Result<String, String> {
 fn parse_exit_ip(body: &str) -> Option<String> {
     let trimmed = body.trim();
     trimmed.parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+pub struct RuleSetDownloadResult {
+    pub tag: String,
+    pub source_url: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub etag: String,
+    pub last_modified: String,
+}
+
+fn header_value_str(resp: &ureq::http::Response<ureq::Body>, name: &str) -> String {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn has_rule_set_update(
+    status: u16,
+    local_etag: &str,
+    local_last_modified: &str,
+    local_file_len: Option<u64>,
+    remote_etag: &str,
+    remote_last_modified: &str,
+    remote_content_length: Option<u64>,
+) -> bool {
+    if status == 304 || status >= 400 {
+        return false;
+    }
+    let le = local_etag.trim();
+    let re = remote_etag.trim();
+    if !le.is_empty() && !re.is_empty() {
+        return le != re;
+    }
+    let ll = local_last_modified.trim();
+    let rl = remote_last_modified.trim();
+    if !ll.is_empty() && !rl.is_empty() {
+        return ll != rl;
+    }
+    if let (Some(local_len), Some(remote_len)) = (local_file_len, remote_content_length) {
+        return local_len != remote_len;
+    }
+    false
+}
+
+fn check_single_local_rule_set(item: &LocalRuleSetCheck, proxy: &ProxyConfig) -> bool {
+    let url = item.source_url.trim();
+    if url.is_empty() {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return false;
+    }
+
+    let attempt = |proxy_url: Option<&str>| -> Result<ureq::http::Response<ureq::Body>, String> {
+        let agent = build_agent(proxy_url, 12)?;
+        let mut req = agent.head(url);
+        if !item.etag.trim().is_empty() {
+            req = req.header("If-None-Match", item.etag.trim());
+        }
+        if !item.last_modified.trim().is_empty() {
+            req = req.header("If-Modified-Since", item.last_modified.trim());
+        }
+        req.call().map_err(|e| format!("{e}"))
+    };
+
+    let resp = if item.use_proxy {
+        if let Some(proxy_url) = proxy.proxy_url() {
+            attempt(Some(&proxy_url)).or_else(|_| attempt(None))
+        } else {
+            attempt(None)
+        }
+    } else {
+        attempt(None)
+    };
+
+    let Ok(resp) = resp else {
+        return false;
+    };
+    let status = resp.status().as_u16();
+    let remote_etag = header_value_str(&resp, "etag");
+    let remote_last_modified = header_value_str(&resp, "last-modified");
+    let remote_len = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    let local_len = fs::metadata(&item.local_path).ok().map(|m| m.len());
+
+    has_rule_set_update(
+        status,
+        &item.etag,
+        &item.last_modified,
+        local_len,
+        &remote_etag,
+        &remote_last_modified,
+        remote_len,
+    )
+}
+
+fn rule_set_file_ext(url: &str) -> &'static str {
+    let base = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim()
+        .to_ascii_lowercase();
+    if base.ends_with(".json") {
+        "json"
+    } else {
+        "srs"
+    }
+}
+
+pub fn spawn_rule_set_download(
+    base_dir: PathBuf,
+    tag: String,
+    url: String,
+    use_proxy: bool,
+    proxy: ProxyConfig,
+    ctx: eframe::egui::Context,
+) -> Receiver<Result<RuleSetDownloadResult, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let outcome = (|| -> Result<RuleSetDownloadResult, String> {
+            let clean_tag = tag.trim();
+            let clean_url = url.trim();
+            if clean_tag.is_empty() || clean_url.is_empty() {
+                return Err("Rule set tag and URL are required.".to_string());
+            }
+            let lower = clean_url.to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err("Remote URL must start with http:// or https://.".to_string());
+            }
+
+            let resp = if use_proxy {
+                fetch_with_fallback(clean_url, &proxy, 30, false)?
+            } else {
+                let agent = build_agent(None, 30)?;
+                agent
+                    .get(clean_url)
+                    .call()
+                    .map_err(|e| format!("Direct download failed: {e}"))?
+            };
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                return Err(format!("Rule set download returned HTTP {status}."));
+            }
+            let etag = header_value_str(&resp, "etag");
+            let last_modified = header_value_str(&resp, "last-modified");
+
+            let dir = rule_sets_dir(&base_dir);
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("Failed to create rule-sets folder: {e}"))?;
+            let ext = rule_set_file_ext(clean_url);
+            let target_path = dir.join(format!("{clean_tag}.{ext}"));
+            let tmp_path = dir.join(format!("{clean_tag}.{ext}.tmp"));
+
+            let mut reader = resp.into_body().into_reader();
+            let mut file = File::create(&tmp_path)
+                .map_err(|e| format!("Failed to create temp rule set file: {e}"))?;
+            let mut buf = [0u8; 16384];
+            let mut total: u64 = 0;
+            loop {
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| format!("Failed reading rule set response: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                file.write_all(&buf[..n])
+                    .map_err(|e| format!("Failed writing rule set file: {e}"))?;
+                total += n as u64;
+            }
+            file.flush()
+                .map_err(|e| format!("Failed flushing rule set file: {e}"))?;
+            drop(file);
+
+            if total == 0 {
+                let _ = fs::remove_file(&tmp_path);
+                return Err("Downloaded rule set file is empty.".to_string());
+            }
+
+            fs::rename(&tmp_path, &target_path)
+                .map_err(|e| format!("Failed saving rule set file: {e}"))?;
+
+            Ok(RuleSetDownloadResult {
+                tag: clean_tag.to_string(),
+                source_url: clean_url.to_string(),
+                path: target_path,
+                bytes: total,
+                etag,
+                last_modified,
+            })
+        })();
+        let _ = tx.send(outcome);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 pub fn spawn_proxy_test(
@@ -372,6 +593,7 @@ fn fetch_latest_release(api_url: &str, proxy: &ProxyConfig) -> Result<GitHubRele
 pub fn spawn_update_check(
     base_dir: PathBuf,
     proxy: ProxyConfig,
+    local_rule_sets: Vec<LocalRuleSetCheck>,
     ctx: eframe::egui::Context,
 ) -> Receiver<UpdateEvent> {
     let (tx, rx) = mpsc::channel();
@@ -427,6 +649,17 @@ pub fn spawn_update_check(
                 Err(e) => (None, None, Some(e)),
             };
 
+        let mut rule_set_updates = Vec::new();
+        for item in local_rule_sets {
+            if check_single_local_rule_set(&item, &proxy) {
+                rule_set_updates.push(RuleSetUpdateAvailable {
+                    tag: item.tag,
+                    source_url: item.source_url,
+                    use_proxy: item.use_proxy,
+                });
+            }
+        }
+
         let _ = tx.send(UpdateEvent::CheckFinished(UpdateCheckResult {
             helmx_latest,
             helmx_asset_url,
@@ -436,6 +669,7 @@ pub fn spawn_update_check(
             sing_box_latest,
             sing_box_asset_url,
             sing_box_error,
+            rule_set_updates,
         }));
         ctx.request_repaint();
     });
@@ -908,5 +1142,17 @@ mod tests {
         };
         let err = validate_proxy_test_url(&pass_only).unwrap_err();
         assert!(err.contains("username"));
+    }
+
+    #[test]
+    fn has_rule_set_update_checks_304_etag_last_modified_and_size() {
+        assert!(!has_rule_set_update(304, "\"abc\"", "", Some(10), "\"xyz\"", "", Some(20)));
+        assert!(!has_rule_set_update(405, "\"abc\"", "", Some(10), "\"xyz\"", "", Some(20)));
+        assert!(!has_rule_set_update(200, "\"abc\"", "", Some(10), "\"abc\"", "", Some(20)));
+        assert!(has_rule_set_update(200, "\"abc\"", "", Some(10), "\"def\"", "", Some(10)));
+        assert!(!has_rule_set_update(200, "", "Mon, 01 Jan 2026 00:00:00 GMT", Some(10), "", "Mon, 01 Jan 2026 00:00:00 GMT", Some(10)));
+        assert!(has_rule_set_update(200, "", "Mon, 01 Jan 2026 00:00:00 GMT", Some(10), "", "Tue, 02 Jan 2026 00:00:00 GMT", Some(10)));
+        assert!(has_rule_set_update(200, "", "", Some(100), "", "", Some(120)));
+        assert!(!has_rule_set_update(200, "", "", Some(100), "", "", Some(100)));
     }
 }

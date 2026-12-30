@@ -19,6 +19,7 @@ if command -v apt-get >/dev/null 2>&1; then
     pkg-config \
     libssl-dev \
     libgtk-3-dev \
+    libayatana-appindicator3-dev \
     libglib2.0-dev \
     libxkbcommon-dev \
     libwayland-dev \

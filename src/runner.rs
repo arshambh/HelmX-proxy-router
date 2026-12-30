@@ -575,6 +575,11 @@ fn settings_affect_tun(a: &AppSettings, b: &AppSettings) -> bool {
         || a.proxy_protocol != b.proxy_protocol
         || a.proxy_username != b.proxy_username
         || a.proxy_password != b.proxy_password
+        || a.active_proxy_id != b.active_proxy_id
+        || a.extra_proxies != b.extra_proxies
+        || a.enable_proxy_failover != b.enable_proxy_failover
+        || a.failover_test_url != b.failover_test_url
+        || a.enable_kill_switch != b.enable_kill_switch
         || a.routing_mode != b.routing_mode
         || a.dns_mode != b.dns_mode
         || a.proxy_dns_protocol != b.proxy_dns_protocol
@@ -584,10 +589,16 @@ fn settings_affect_tun(a: &AppSettings, b: &AppSettings) -> bool {
         || a.route_exclude_addresses != b.route_exclude_addresses
         || a.block_quic_on_http != b.block_quic_on_http
         || a.tun_interface_name != b.tun_interface_name
+        || a.tun_stack != b.tun_stack
+        || a.tun_mtu != b.tun_mtu
+        || a.enable_ipv6 != b.enable_ipv6
+        || a.dns_strategy != b.dns_strategy
+        || a.log_level != b.log_level
         || a.enable_live_monitor != b.enable_live_monitor
         || a.excluded_core_processes != b.excluded_core_processes
         || a.traffic_rules != b.traffic_rules
         || a.rules != b.rules
+        || a.rule_sets != b.rule_sets
 }
 
 impl Drop for SingBoxRunner {
