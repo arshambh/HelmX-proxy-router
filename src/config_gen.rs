@@ -1,6 +1,6 @@
 use crate::models::{
     AppSettings, DnsMode, MatchBy, ProxyDnsProtocol, ProxyProtocol, RoutingMode, RuleAction,
-    RuleProtocol, TrafficRule, sing_box_binary_name,
+    RuleProtocol, RuleSetConfig, RuleSetSourceType, TrafficRule, sing_box_binary_name,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -535,6 +535,82 @@ pub struct LiveApiConfig {
     pub secret: String,
 }
 
+fn rule_set_format(path_or_url: &str) -> &'static str {
+    let base = path_or_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_or_url)
+        .trim()
+        .to_ascii_lowercase();
+    if base.ends_with(".json") {
+        "source"
+    } else {
+        "binary"
+    }
+}
+
+/// Validates a single `RuleSetConfig` entry (tag syntax, source URL/path).
+pub fn validate_rule_set(rs: &RuleSetConfig) -> Result<(), String> {
+    let tag = rs.tag.trim();
+    if tag.is_empty() {
+        return Err("Rule set tag cannot be empty (e.g. geosite-ir).".to_string());
+    }
+    if !tag
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "Rule set tag '{tag}' may only contain ASCII letters, digits, '-' and '_'."
+        ));
+    }
+    let src = rs.path_or_url.trim();
+    if src.is_empty() {
+        return Err(format!("Rule set '{tag}': URL or local file path cannot be empty."));
+    }
+    if rs.source_type == RuleSetSourceType::Remote {
+        let lower = src.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return Err(format!(
+                "Rule set '{tag}': remote URL must start with http:// or https://."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn compile_rule_set_entry(rs: &RuleSetConfig) -> Result<Value, String> {
+    validate_rule_set(rs)?;
+    let tag = rs.tag.trim();
+    let src = rs.path_or_url.trim();
+    let format = rule_set_format(src);
+    let mut obj = Map::new();
+    obj.insert("tag".into(), json!(tag));
+    obj.insert("format".into(), json!(format));
+    match rs.source_type {
+        RuleSetSourceType::Remote => {
+            obj.insert("type".into(), json!("remote"));
+            obj.insert("url".into(), json!(src));
+            obj.insert(
+                "download_detour".into(),
+                json!(if rs.use_proxy_for_download {
+                    "proxy-out"
+                } else {
+                    "direct-out"
+                }),
+            );
+            let interval = rs.update_interval.trim();
+            if !interval.is_empty() {
+                obj.insert("update_interval".into(), json!(interval));
+            }
+        }
+        RuleSetSourceType::Local => {
+            obj.insert("type".into(), json!("local"));
+            obj.insert("path".into(), json!(src));
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
 /// Generates a sing-box v1.12–1.14+ compatible JSON configuration string.
 #[cfg(test)]
 pub fn generate_singbox_config(settings: &AppSettings) -> Result<String, String> {
@@ -553,6 +629,12 @@ pub fn generate_singbox_config_with_api(
     let tun_name = settings.tun_interface_name.trim();
     if tun_name.is_empty() {
         return Err("TUN interface name cannot be empty.".to_string());
+    }
+    if !(1280..=9000).contains(&settings.tun_mtu) {
+        return Err(format!(
+            "TUN MTU must be between 1280 and 9000 (got {}).",
+            settings.tun_mtu
+        ));
     }
 
     let mut proxy_names: BTreeSet<String> = BTreeSet::new();
@@ -743,6 +825,51 @@ pub fn generate_singbox_config_with_api(
         route_rules.push(compiled);
     }
 
+    // Rule sets (.srs / GeoIP / GeoSite): evaluated after explicit Host & Port overrides and before Process Rules.
+    let mut seen_rule_set_tags: BTreeSet<String> = BTreeSet::new();
+    let mut route_rule_sets: Vec<Value> = Vec::new();
+    for rs in settings.rule_sets.iter().filter(|r| r.enabled) {
+        let entry = compile_rule_set_entry(rs)?;
+        let tag = rs.tag.trim().to_string();
+        if !seen_rule_set_tags.insert(tag.to_ascii_lowercase()) {
+            return Err(format!("Duplicate enabled rule set tag '{tag}'."));
+        }
+        route_rule_sets.push(entry);
+
+        let mut route_rule = Map::new();
+        route_rule.insert("rule_set".into(), json!([tag]));
+        match rs.action {
+            RuleAction::Proxy => {
+                route_rule.insert("outbound".into(), json!("proxy-out"));
+            }
+            RuleAction::Direct => {
+                route_rule.insert("outbound".into(), json!("direct-out"));
+            }
+            RuleAction::Block => {
+                route_rule.insert("action".into(), json!("reject"));
+            }
+        }
+        route_rules.push(Value::Object(route_rule));
+
+        if rs.apply_to_dns {
+            let mut dns_matchers = Map::new();
+            dns_matchers.insert("rule_set".into(), json!([tag]));
+            match rs.action {
+                RuleAction::Direct => {
+                    push_dns_fallback_rules(&mut dns_rules, &dns_matchers, &direct_dns_tags);
+                }
+                RuleAction::Proxy if has_proxy_dns => {
+                    push_dns_fallback_rules(&mut dns_rules, &dns_matchers, &proxy_dns_tags);
+                }
+                RuleAction::Block => {
+                    dns_matchers.insert("action".into(), json!("reject"));
+                    dns_rules.push(Value::Object(dns_matchers));
+                }
+                RuleAction::Proxy => {}
+            }
+        }
+    }
+
     // Apply sequential fallback for remaining queries when multiple servers are listed.
     if has_proxy_dns && proxy_dns_tags.len() > 1 {
         push_dns_fallback_rules(&mut dns_rules, &Map::new(), &proxy_dns_tags);
@@ -825,7 +952,7 @@ pub fn generate_singbox_config_with_api(
         dns_block.insert("rules".into(), json!(dns_rules));
     }
     dns_block.insert("final".into(), json!(dns_final));
-    dns_block.insert("strategy".into(), json!("prefer_ipv4"));
+    dns_block.insert("strategy".into(), json!(settings.dns_strategy.as_singbox_str()));
     dns_block.insert("timeout".into(), json!("5s"));
     dns_block.insert("cache_capacity".into(), json!(4096));
     dns_block.insert(
@@ -836,15 +963,21 @@ pub fn generate_singbox_config_with_api(
         }),
     );
 
+    let tun_addresses: Vec<&str> = if settings.enable_ipv6 {
+        vec!["172.19.0.1/30", "fdfe:dcba:9876::1/126"]
+    } else {
+        vec!["172.19.0.1/30"]
+    };
+
     let mut tun_inbound = Map::new();
     tun_inbound.insert("type".into(), json!("tun"));
     tun_inbound.insert("tag".into(), json!("tun-in"));
     tun_inbound.insert("interface_name".into(), json!(tun_name));
-    tun_inbound.insert("address".into(), json!(["172.19.0.1/30"]));
-    tun_inbound.insert("mtu".into(), json!(9000));
+    tun_inbound.insert("address".into(), json!(tun_addresses));
+    tun_inbound.insert("mtu".into(), json!(settings.tun_mtu));
     tun_inbound.insert("auto_route".into(), json!(true));
     tun_inbound.insert("strict_route".into(), json!(true));
-    tun_inbound.insert("stack".into(), json!("mixed"));
+    tun_inbound.insert("stack".into(), json!(settings.tun_stack.as_singbox_str()));
     if !route_exclude_addresses.is_empty() {
         tun_inbound.insert(
             "route_exclude_address".into(),
@@ -856,7 +989,7 @@ pub fn generate_singbox_config_with_api(
     config_map.insert(
         "log".into(),
         json!({
-            "level": "info",
+            "level": settings.log_level.as_singbox_str(),
             "timestamp": true
         }),
     );
@@ -875,16 +1008,16 @@ pub fn generate_singbox_config_with_api(
             proxy_outbound
         ]),
     );
-    config_map.insert(
-        "route".into(),
-        json!({
-            "auto_detect_interface": true,
-            "default_domain_resolver": "direct-dns",
-            "find_process": true,
-            "final": route_final,
-            "rules": route_rules
-        }),
-    );
+    let mut route_obj = Map::new();
+    route_obj.insert("auto_detect_interface".into(), json!(true));
+    route_obj.insert("default_domain_resolver".into(), json!("direct-dns"));
+    route_obj.insert("find_process".into(), json!(true));
+    route_obj.insert("final".into(), json!(route_final));
+    if !route_rule_sets.is_empty() {
+        route_obj.insert("rule_set".into(), json!(route_rule_sets));
+    }
+    route_obj.insert("rules".into(), json!(route_rules));
+    config_map.insert("route".into(), Value::Object(route_obj));
     if let Some(api) = live_api {
         config_map.insert(
             "experimental".into(),
@@ -1515,5 +1648,146 @@ mod tests {
             "127.0.0.1:19090"
         );
         assert_eq!(with_api["experimental"]["clash_api"]["secret"], "deadbeef");
+    }
+
+    #[test]
+    fn tun_stack_mtu_ipv6_dns_strategy_and_log_level_emit_and_validate() {
+        use crate::models::{CoreLogLevel, DnsStrategy, TunStack};
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.tun_stack = TunStack::Gvisor;
+        settings.tun_mtu = 1400;
+        settings.enable_ipv6 = true;
+        settings.dns_strategy = DnsStrategy::PreferIpv6;
+        settings.log_level = CoreLogLevel::Debug;
+
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        assert_eq!(val["log"]["level"], "debug");
+        assert_eq!(val["dns"]["strategy"], "prefer_ipv6");
+        assert_eq!(val["inbounds"][0]["stack"], "gvisor");
+        assert_eq!(val["inbounds"][0]["mtu"], 1400);
+        assert_eq!(
+            val["inbounds"][0]["address"],
+            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+        );
+
+        settings.tun_mtu = 1000;
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("MTU") && err.contains("1280"));
+        settings.tun_mtu = 9001;
+        assert!(generate_singbox_config(&settings).is_err());
+    }
+
+    #[test]
+    fn rule_sets_compile_remote_local_dns_and_priority_order() {
+        use crate::models::{preset_block_ads, preset_iran_geoip, preset_iran_geosite};
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        settings.dns_mode = DnsMode::Proxy;
+        settings.traffic_rules.push(TrafficRule {
+            enabled: true,
+            name: "Override IR site".into(),
+            applications: String::new(),
+            target_hosts: "special.ir".into(),
+            target_ports: String::new(),
+            protocol: RuleProtocol::Any,
+            action: RuleAction::Proxy,
+        });
+        settings.rule_sets.push(preset_iran_geosite());
+        settings.rule_sets.push(preset_iran_geoip());
+        settings.rule_sets.push(preset_block_ads());
+        settings.rule_sets.push(RuleSetConfig {
+            enabled: true,
+            tag: "custom-local".into(),
+            name: "Local Source".into(),
+            source_type: RuleSetSourceType::Local,
+            path_or_url: "C:\\rules\\custom.json".into(),
+            action: RuleAction::Proxy,
+            use_proxy_for_download: false,
+            apply_to_dns: true,
+            update_interval: String::new(),
+            ..Default::default()
+        });
+        settings.rule_sets.push(RuleSetConfig {
+            enabled: false,
+            tag: "disabled-rs".into(),
+            name: String::new(),
+            source_type: RuleSetSourceType::Local,
+            path_or_url: "C:\\rules\\off.srs".into(),
+            action: RuleAction::Direct,
+            use_proxy_for_download: false,
+            apply_to_dns: false,
+            update_interval: String::new(),
+            ..Default::default()
+        });
+
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let rs_defs = val["route"]["rule_set"].as_array().unwrap();
+        assert_eq!(rs_defs.len(), 4);
+        assert_eq!(rs_defs[0]["tag"], "geosite-ir");
+        assert_eq!(rs_defs[0]["type"], "remote");
+        assert_eq!(rs_defs[0]["format"], "binary");
+        assert_eq!(rs_defs[0]["download_detour"], "proxy-out");
+        assert_eq!(rs_defs[0]["update_interval"], "1d");
+        assert_eq!(rs_defs[3]["tag"], "custom-local");
+        assert_eq!(rs_defs[3]["type"], "local");
+        assert_eq!(rs_defs[3]["format"], "source");
+
+        let route_rules = val["route"]["rules"].as_array().unwrap();
+        let override_idx = route_rules
+            .iter()
+            .position(|r| r.get("domain") == Some(&json!(["special.ir"])))
+            .unwrap();
+        let ir_idx = route_rules
+            .iter()
+            .position(|r| r.get("rule_set") == Some(&json!(["geosite-ir"])))
+            .unwrap();
+        let ads_idx = route_rules
+            .iter()
+            .position(|r| r.get("rule_set") == Some(&json!(["geosite-ads"])))
+            .unwrap();
+        assert!(override_idx < ir_idx, "explicit Host & Port rules must run before rule_set");
+        assert_eq!(route_rules[ads_idx]["action"], "reject");
+
+        let dns_rules = val["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| r["rule_set"] == json!(["geosite-ir"]) && r["server"] == "direct-dns"));
+        assert!(!dns_rules.iter().any(|r| r["rule_set"] == json!(["geoip-ir"])));
+        assert!(dns_rules.iter().any(|r| r["rule_set"] == json!(["geosite-ads"]) && r["action"] == "reject"));
+        assert!(dns_rules.iter().any(|r| r["rule_set"] == json!(["custom-local"]) && r["server"] == "proxy-dns"));
+    }
+
+    #[test]
+    fn rule_set_validation_rejects_bad_tags_urls_and_duplicates() {
+        assert!(validate_rule_set(&RuleSetConfig {
+            tag: "bad tag!".into(),
+            path_or_url: "https://example.com/a.srs".into(),
+            ..Default::default()
+        })
+        .is_err());
+
+        assert!(validate_rule_set(&RuleSetConfig {
+            tag: "remote-bad".into(),
+            source_type: RuleSetSourceType::Remote,
+            path_or_url: "C:\\local\\a.srs".into(),
+            ..Default::default()
+        })
+        .is_err());
+
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10810;
+        let dup = RuleSetConfig {
+            enabled: true,
+            tag: "geosite-ir".into(),
+            source_type: RuleSetSourceType::Local,
+            path_or_url: "a.srs".into(),
+            ..Default::default()
+        };
+        settings.rule_sets.push(dup.clone());
+        settings.rule_sets.push(dup);
+        let err = generate_singbox_config(&settings).unwrap_err();
+        assert!(err.contains("Duplicate"));
     }
 }
