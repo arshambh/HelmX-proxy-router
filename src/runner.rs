@@ -575,6 +575,7 @@ fn settings_affect_tun(a: &AppSettings, b: &AppSettings) -> bool {
         || a.proxy_protocol != b.proxy_protocol
         || a.proxy_username != b.proxy_username
         || a.proxy_password != b.proxy_password
+        || a.active_proxy_id != b.active_proxy_id
         || a.extra_proxies != b.extra_proxies
         || a.enable_proxy_failover != b.enable_proxy_failover
         || a.failover_test_url != b.failover_test_url

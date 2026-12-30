@@ -254,6 +254,48 @@ pub fn spawn_close_connection(
     rx
 }
 
+pub fn parse_active_proxy_json(raw: &str) -> Result<Option<String>, String> {
+    let val: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| format!("Failed to parse clash_api /proxies response: {e}"))?;
+    let now = val
+        .get("now")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Ok(now)
+}
+
+pub fn spawn_active_proxy_fetch(
+    api: LiveApiConfig,
+    ctx: eframe::egui::Context,
+) -> Receiver<Result<Option<String>, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let agent = build_local_agent();
+        let url = format!("http://{}/proxies/proxy-out", api.addr);
+        let result = (|| -> Result<Option<String>, String> {
+            let mut resp = agent
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", api.secret))
+                .call()
+                .map_err(|e| format!("Active proxy lookup unavailable: {e}"))?;
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                return Err(format!("Active proxy lookup returned HTTP {status}."));
+            }
+            let body = resp
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("Failed reading active proxy: {e}"))?;
+            parse_active_proxy_json(&body)
+        })();
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 pub fn format_rate(bytes_per_sec: f64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     const KB: f64 = 1024.0;
@@ -330,5 +372,13 @@ mod tests {
         assert_eq!(second.process_name, "systemd-resolved");
         assert_eq!(second.destination, "8.8.8.8:53");
         assert_eq!(second.rule, "final (default)");
+    }
+
+    #[test]
+    fn parse_active_proxy_json_extracts_now_field() {
+        let sample = r#"{"name":"proxy-out","type":"URLTest","now":"proxy-de"}"#;
+        assert_eq!(parse_active_proxy_json(sample).unwrap().as_deref(), Some("proxy-de"));
+        let empty = r#"{"name":"proxy-out","type":"Direct"}"#;
+        assert_eq!(parse_active_proxy_json(empty).unwrap(), None);
     }
 }
