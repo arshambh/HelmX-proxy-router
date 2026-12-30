@@ -11,18 +11,14 @@
 ```mermaid
 flowchart LR
     P2["فاز 2: پروفایل‌ها<br/>Profiles"]
-    P4["فاز 4: شبکه پیشرفته<br/>Multi-Proxy · Rule-Set (.srs)<br/>TUN/IPv6 · Kill Switch · Tray"]
+    P4["فاز 4: cross-platform<br/>System Tray (Linux / macOS)"]
     P2 --> P4
 ```
 
 | فاز | فیچر | اولویت | فایل‌های اصلی درگیر |
 |---|---|---|---|
 | **فاز 2** | پروفایل‌های چندگانه (Profiles) | متوسط | `src/models.rs`, `src/app.rs` |
-| **فاز 4** | چند پروکسی (Multiple Outbounds) + Failover | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/app.rs` |
-| **فاز 4** | پشتیبانی از `rule_set` (`.srs` / GeoIP / GeoSite) | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/updater.rs`, `src/app.rs` |
-| **فاز 4** | تنظیمات پیشرفته TUN، IPv6 و `log.level` | متوسط | `src/models.rs`, `src/config_gen.rs`, `src/app.rs` |
-| **فاز 4** | Kill Switch اختیاری | پایین | `src/models.rs`, `src/config_gen.rs`, `src/app.rs` |
-| **فاز 4** | Auto-start با سیستم + Tray در Linux/macOS | پایین | `src/tray.rs`, ماژول `src/autostart.rs`, `src/app.rs` |
+| **فاز 4** | System Tray در Linux/macOS | پایین | `src/tray.rs`, `.github/workflows/release.yml`, `src/app.rs` |
 
 ---
 
@@ -37,32 +33,12 @@ flowchart LR
 
 ---
 
-### فاز 4 — شبکه پیشرفته و cross-platform
+### فاز 4 — cross-platform
 
-#### 4.1 چند پروکسی (`Multiple Outbounds`) و Failover
-- مدل `ProxyEndpoint { id, name, host, port, protocol, username, password }` + فیلد اختیاری `outbound_id` روی `TrafficRule`.
-- migrate خودکار `proxy_host`/`proxy_port` فعلی به اولین endpoint.
-- در ادامه: افزودن گروه `urltest` / `fallback` در `config_gen.rs`.
-- **فایل‌ها:** `src/models.rs`, `src/config_gen.rs`, `src/app.rs`.
-
-#### 4.2 پشتیبانی از `rule_set` (`.srs` / GeoIP / GeoSite)
-- گزینه آماده (مثلاً بایپس ایران) یا لیست `rule_set` محلی/دور (`.srs`).
-- تولید بلوک `route.rule_set` مطابق `sing-box 1.14+` و استفاده در `route.rules` و `dns.rules`.
-- **فایل‌ها:** `src/models.rs`, `src/config_gen.rs`, `src/updater.rs`, `src/app.rs`.
-
-#### 4.3 تنظیمات پیشرفته TUN، IPv6 و `log.level`
-- قابل‌تنظیم‌کردن `log_level` (`debug` / `info` / `warn` / `error`)، `tun_stack` (`mixed` / `system` / `gvisor`)، `tun_mtu` (`1280..=9000`)، `dns_strategy` و گزینه اختیاری IPv6 روی TUN.
-- **فایل‌ها:** `src/models.rs`, `src/config_gen.rs`, `src/app.rs`.
-
-#### 4.4 Kill Switch اختیاری
-- در سطح `sing-box`: مسدودکردن مسیر مستقیم برای برنامه‌ها/ترافیک هدف هنگام قطعی پروکسی.
-- مستندسازی محدودیت (Kill Switch کامل هنگام بسته بودن `sing-box` نیازمند فایروال سیستم‌عامل مثل WFP / `nftables` / `pf` است).
-- **فایل‌ها:** `src/models.rs`, `src/config_gen.rs`, `src/app.rs`.
-
-#### 4.5 Auto-start و System Tray برای Linux / macOS
-- گزینه `Start HelmX on OS login` و `Auto-start TUN on launch`.
+#### 4.1 System Tray برای Linux / macOS
 - تکمیل `src/tray.rs` روی Linux و macOS.
-- **فایل‌ها:** `src/tray.rs`, `src/autostart.rs` (جدید), `src/models.rs`, `src/app.rs`.
+- نصب پیش‌نیازهای لازم (مثل `libayatana-appindicator3-dev`) در `.github/workflows/release.yml` و اسکریپت‌های setup لینوکس.
+- **فایل‌ها:** `src/tray.rs`, `.github/workflows/release.yml`, `src/app.rs`.
 
 ---
 
