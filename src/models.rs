@@ -175,12 +175,222 @@ pub fn default_enable_live_monitor() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreLogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Default for CoreLogLevel {
+    fn default() -> Self {
+        Self::Info
+    }
+}
+
+impl CoreLogLevel {
+    pub fn as_singbox_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Debug => "Debug",
+            Self::Info => "Info",
+            Self::Warn => "Warn",
+            Self::Error => "Error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TunStack {
+    Mixed,
+    System,
+    Gvisor,
+}
+
+impl Default for TunStack {
+    fn default() -> Self {
+        Self::Mixed
+    }
+}
+
+impl TunStack {
+    pub fn as_singbox_str(self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::System => "system",
+            Self::Gvisor => "gvisor",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mixed => "Mixed (default)",
+            Self::System => "System",
+            Self::Gvisor => "gVisor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DnsStrategy {
+    PreferIpv4,
+    PreferIpv6,
+    Ipv4Only,
+    Ipv6Only,
+}
+
+impl Default for DnsStrategy {
+    fn default() -> Self {
+        Self::PreferIpv4
+    }
+}
+
+impl DnsStrategy {
+    pub fn as_singbox_str(self) -> &'static str {
+        match self {
+            Self::PreferIpv4 => "prefer_ipv4",
+            Self::PreferIpv6 => "prefer_ipv6",
+            Self::Ipv4Only => "ipv4_only",
+            Self::Ipv6Only => "ipv6_only",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreferIpv4 => "Prefer IPv4",
+            Self::PreferIpv6 => "Prefer IPv6",
+            Self::Ipv4Only => "IPv4 Only",
+            Self::Ipv6Only => "IPv6 Only",
+        }
+    }
+}
+
+pub fn default_tun_mtu() -> u16 {
+    9000
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleSetSourceType {
+    Remote,
+    Local,
+}
+
+impl Default for RuleSetSourceType {
+    fn default() -> Self {
+        Self::Remote
+    }
+}
+
+pub fn default_rule_set_update_interval() -> String {
+    "1d".to_string()
+}
+
+/// sing-box `route.rule_set` entry (`.srs` binary or `.json` source GeoIP/GeoSite rules).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleSetConfig {
+    pub enabled: bool,
+    pub tag: String,
+    pub name: String,
+    pub source_type: RuleSetSourceType,
+    pub path_or_url: String,
+    pub action: RuleAction,
+    pub use_proxy_for_download: bool,
+    pub apply_to_dns: bool,
+    #[serde(default = "default_rule_set_update_interval")]
+    pub update_interval: String,
+    /// Original remote URL preserved when a rule set is downloaded locally.
+    #[serde(default)]
+    pub source_url: String,
+    /// HTTP ETag captured when downloaded locally (for update checks).
+    #[serde(default)]
+    pub remote_etag: String,
+    /// HTTP Last-Modified header captured when downloaded locally.
+    #[serde(default)]
+    pub remote_last_modified: String,
+}
+
+impl Default for RuleSetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tag: String::new(),
+            name: String::new(),
+            source_type: RuleSetSourceType::Remote,
+            path_or_url: String::new(),
+            action: RuleAction::Direct,
+            use_proxy_for_download: true,
+            apply_to_dns: true,
+            update_interval: default_rule_set_update_interval(),
+            source_url: String::new(),
+            remote_etag: String::new(),
+            remote_last_modified: String::new(),
+        }
+    }
+}
+
+pub fn preset_iran_geosite() -> RuleSetConfig {
+    RuleSetConfig {
+        enabled: true,
+        tag: "geosite-ir".to_string(),
+        name: "Iran Domains (GeoSite)".to_string(),
+        source_type: RuleSetSourceType::Remote,
+        path_or_url: "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs".to_string(),
+        action: RuleAction::Direct,
+        use_proxy_for_download: true,
+        apply_to_dns: true,
+        update_interval: "1d".to_string(),
+        ..Default::default()
+    }
+}
+
+pub fn preset_iran_geoip() -> RuleSetConfig {
+    RuleSetConfig {
+        enabled: true,
+        tag: "geoip-ir".to_string(),
+        name: "Iran IPs (GeoIP)".to_string(),
+        source_type: RuleSetSourceType::Remote,
+        path_or_url: "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs".to_string(),
+        action: RuleAction::Direct,
+        use_proxy_for_download: true,
+        apply_to_dns: false,
+        update_interval: "1d".to_string(),
+        ..Default::default()
+    }
+}
+
+pub fn preset_block_ads() -> RuleSetConfig {
+    RuleSetConfig {
+        enabled: true,
+        tag: "geosite-ads".to_string(),
+        name: "Block Ads (GeoSite)".to_string(),
+        source_type: RuleSetSourceType::Remote,
+        path_or_url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs".to_string(),
+        action: RuleAction::Block,
+        use_proxy_for_download: true,
+        apply_to_dns: true,
+        update_interval: "7d".to_string(),
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesOnlyExport {
     #[serde(default)]
     pub traffic_rules: Vec<TrafficRule>,
     #[serde(default)]
     pub rules: Vec<ProcessRule>,
+    #[serde(default)]
+    pub rule_sets: Vec<RuleSetConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +416,7 @@ pub fn export_rules_only_json(settings: &AppSettings) -> Result<String, String> 
     let payload = RulesOnlyExport {
         traffic_rules: settings.traffic_rules.clone(),
         rules: settings.rules.clone(),
+        rule_sets: settings.rule_sets.clone(),
     };
     serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("Failed to serialize rules: {e}"))
@@ -229,7 +440,7 @@ pub fn parse_import_json(raw: &str) -> Result<ImportedData, String> {
         return Ok(ImportedData::Full(Box::new(settings)));
     }
 
-    if obj.contains_key("rules") || obj.contains_key("traffic_rules") {
+    if obj.contains_key("rules") || obj.contains_key("traffic_rules") || obj.contains_key("rule_sets") {
         let rules_only: RulesOnlyExport = serde_json::from_value(value)
             .map_err(|e| format!("Invalid HelmX rules JSON: {e}"))?;
         return Ok(ImportedData::RulesOnly(rules_only));
@@ -257,6 +468,16 @@ pub struct AppSettings {
     pub route_exclude_addresses: String,
     pub block_quic_on_http: bool,
     pub tun_interface_name: String,
+    #[serde(default)]
+    pub tun_stack: TunStack,
+    #[serde(default = "default_tun_mtu")]
+    pub tun_mtu: u16,
+    #[serde(default)]
+    pub enable_ipv6: bool,
+    #[serde(default)]
+    pub dns_strategy: DnsStrategy,
+    #[serde(default)]
+    pub log_level: CoreLogLevel,
     #[serde(default = "default_enable_live_monitor")]
     pub enable_live_monitor: bool,
     pub close_behavior: CloseBehavior,
@@ -264,6 +485,8 @@ pub struct AppSettings {
     pub excluded_core_processes: Vec<String>,
     pub traffic_rules: Vec<TrafficRule>,
     pub rules: Vec<ProcessRule>,
+    #[serde(default)]
+    pub rule_sets: Vec<RuleSetConfig>,
 }
 
 impl AppSettings {
@@ -289,12 +512,18 @@ impl Default for AppSettings {
             route_exclude_addresses: String::new(),
             block_quic_on_http: true,
             tun_interface_name: default_tun_interface_name().to_string(),
+            tun_stack: TunStack::default(),
+            tun_mtu: default_tun_mtu(),
+            enable_ipv6: false,
+            dns_strategy: DnsStrategy::default(),
+            log_level: CoreLogLevel::default(),
             enable_live_monitor: default_enable_live_monitor(),
             close_behavior: CloseBehavior::Ask,
             auto_check_updates: true,
             excluded_core_processes: default_excluded_processes(),
             traffic_rules: Vec::new(),
             rules: Vec::new(),
+            rule_sets: Vec::new(),
         }
     }
 }
@@ -471,6 +700,10 @@ pub fn settings_path(base_dir: &Path) -> PathBuf {
 
 pub fn runtime_config_path(base_dir: &Path) -> PathBuf {
     base_dir.join("config").join("singbox-runtime.json")
+}
+
+pub fn rule_sets_dir(base_dir: &Path) -> PathBuf {
+    base_dir.join("config").join("rule-sets")
 }
 
 pub fn find_sing_box_binary(base_dir: &Path) -> Option<PathBuf> {
@@ -677,5 +910,22 @@ mod tests {
         }
 
         assert!(parse_import_json(r#"{"foo":"bar"}"#).is_err());
+    }
+
+    #[test]
+    fn old_settings_json_defaults_new_tun_and_rule_set_fields() {
+        let legacy = r#"{
+            "proxy_host": "127.0.0.1",
+            "proxy_port": 10808,
+            "routing_mode": "Whitelist",
+            "rules": []
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.tun_stack, TunStack::Mixed);
+        assert_eq!(parsed.tun_mtu, 9000);
+        assert!(!parsed.enable_ipv6);
+        assert_eq!(parsed.dns_strategy, DnsStrategy::PreferIpv4);
+        assert_eq!(parsed.log_level, CoreLogLevel::Info);
+        assert!(parsed.rule_sets.is_empty());
     }
 }

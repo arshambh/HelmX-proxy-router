@@ -1,22 +1,24 @@
-use crate::config_gen::validate_traffic_rule;
+use crate::config_gen::{validate_rule_set, validate_traffic_rule};
 use crate::connections::{
     ConnectionsSnapshot, LiveConnection, format_rate, spawn_close_connection,
     spawn_connections_fetch,
 };
 use crate::job_object::is_elevated;
 use crate::models::{
-    AppSettings, CloseBehavior, DnsMode, ImportedData, MatchBy, ProcessRule, ProxyDnsProtocol,
-    ProxyProtocol, RoutingMode, RuleAction, RuleProtocol, TrafficRule, app_base_dir,
+    AppSettings, CloseBehavior, CoreLogLevel, DnsMode, DnsStrategy, ImportedData, MatchBy,
+    ProcessRule, ProxyDnsProtocol, ProxyProtocol, RoutingMode, RuleAction, RuleProtocol,
+    RuleSetConfig, RuleSetSourceType, TrafficRule, TunStack, app_base_dir,
     default_excluded_processes, export_rules_only_json, export_settings_json, find_sing_box_binary,
-    load_settings, parse_import_json, save_settings, sing_box_binary_name,
+    load_settings, parse_import_json, preset_block_ads, preset_iran_geoip, preset_iran_geosite,
+    save_settings, sing_box_binary_name,
 };
 use crate::process_list::{RunningProcess, list_running_processes};
 use crate::runner::{EngineState, LogEntry, LogLevel, SingBoxRunner};
 use crate::tray::TrayController;
 use crate::updater::{
-    APP_VERSION, ProxyConfig, ProxyTestResult, UpdateCheckResult, UpdateEvent, UpdateTarget,
-    is_newer_version, spawn_helmx_update, spawn_proxy_test, spawn_sing_box_install,
-    spawn_update_check,
+    APP_VERSION, LocalRuleSetCheck, ProxyConfig, ProxyTestResult, RuleSetDownloadResult,
+    UpdateCheckResult, UpdateEvent, UpdateTarget, is_newer_version, spawn_helmx_update,
+    spawn_proxy_test, spawn_rule_set_download, spawn_sing_box_install, spawn_update_check,
 };
 use eframe::egui;
 #[cfg(windows)]
@@ -30,6 +32,7 @@ use std::time::{Duration, Instant};
 enum Tab {
     Rules,
     TrafficRules,
+    RuleSets,
     Processes,
     Connections,
     Settings,
@@ -147,6 +150,7 @@ pub struct HelmXApp {
     active_tab: Tab,
     status_message: Option<(String, bool)>,
     port_text: String,
+    tun_mtu_text: String,
     show_proxy_password: bool,
     proxy_test_rx: Option<Receiver<Result<ProxyTestResult, String>>>,
     testing_proxy: bool,
@@ -187,11 +191,19 @@ pub struct HelmXApp {
     update_error: Option<(UpdateTarget, String)>,
     dismissed_helmx_banner: bool,
     dismissed_sing_box_banner: bool,
+    dismissed_rule_sets_banner: bool,
     restart_tun_after_sb_update: bool,
     // Host/Port rule editor dialog
     editing_rule_idx: Option<Option<usize>>,
     draft_rule: TrafficRule,
     draft_rule_error: Option<String>,
+    // Rule-set (.srs / GeoIP / GeoSite) editor & download state
+    editing_rule_set_idx: Option<Option<usize>>,
+    draft_rule_set: RuleSetConfig,
+    draft_rule_set_error: Option<String>,
+    rule_set_dl_rx: Option<Receiver<Result<RuleSetDownloadResult, String>>>,
+    rule_set_dl_queue: Vec<(String, String, bool)>,
+    rule_set_downloading_tag: Option<String>,
 }
 
 #[cfg(windows)]
@@ -216,6 +228,7 @@ impl HelmXApp {
         } else {
             String::new()
         };
+        let tun_mtu_text = settings.tun_mtu.to_string();
         let running_processes = list_running_processes();
         let main_hwnd = extract_win32_hwnd(cc);
         let tray = TrayController::start(cc.egui_ctx.clone(), main_hwnd);
@@ -233,6 +246,7 @@ impl HelmXApp {
             active_tab: Tab::Rules,
             status_message: None,
             port_text,
+            tun_mtu_text,
             show_proxy_password: false,
             proxy_test_rx: None,
             testing_proxy: false,
@@ -271,10 +285,17 @@ impl HelmXApp {
             update_error: None,
             dismissed_helmx_banner: false,
             dismissed_sing_box_banner: false,
+            dismissed_rule_sets_banner: false,
             restart_tun_after_sb_update: false,
             editing_rule_idx: None,
             draft_rule: TrafficRule::default(),
             draft_rule_error: None,
+            editing_rule_set_idx: None,
+            draft_rule_set: RuleSetConfig::default(),
+            draft_rule_set_error: None,
+            rule_set_dl_rx: None,
+            rule_set_dl_queue: Vec::new(),
+            rule_set_downloading_tag: None,
         }
     }
 
@@ -337,6 +358,167 @@ impl HelmXApp {
 
     fn clear_proxy_test(&mut self) {
         self.proxy_test_result = None;
+    }
+
+    fn local_rule_set_checks(&self) -> Vec<LocalRuleSetCheck> {
+        self.settings
+            .rule_sets
+            .iter()
+            .filter(|r| {
+                r.source_type == RuleSetSourceType::Local && !r.source_url.trim().is_empty()
+            })
+            .map(|r| LocalRuleSetCheck {
+                tag: r.tag.trim().to_string(),
+                source_url: r.source_url.trim().to_string(),
+                local_path: PathBuf::from(r.path_or_url.trim()),
+                use_proxy: r.use_proxy_for_download,
+                etag: r.remote_etag.trim().to_string(),
+                last_modified: r.remote_last_modified.trim().to_string(),
+            })
+            .collect()
+    }
+
+    fn start_rule_set_updates(&mut self, ctx: egui::Context) {
+        if self.rule_set_dl_rx.is_some() {
+            return;
+        }
+        let Some(check) = self.last_check.as_ref() else {
+            return;
+        };
+        let queue: Vec<(String, String, bool)> = check
+            .rule_set_updates
+            .iter()
+            .map(|u| (u.tag.clone(), u.source_url.clone(), u.use_proxy))
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        self.rule_set_dl_queue = queue;
+        self.start_next_queued_rule_set_download(ctx);
+    }
+
+    fn start_next_queued_rule_set_download(&mut self, ctx: egui::Context) {
+        if self.rule_set_dl_rx.is_some() || self.rule_set_dl_queue.is_empty() {
+            return;
+        }
+        let (tag, url, use_proxy) = self.rule_set_dl_queue.remove(0);
+        self.rule_set_downloading_tag = Some(tag.clone());
+        self.rule_set_dl_rx = Some(spawn_rule_set_download(
+            self.base_dir.clone(),
+            tag,
+            url,
+            use_proxy,
+            self.proxy_config(),
+            ctx,
+        ));
+    }
+
+    fn poll_rule_set_download(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.rule_set_dl_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(res)) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                let path_str = res.path.to_string_lossy().to_string();
+                if self.editing_rule_set_idx.is_some()
+                    && self.draft_rule_set.tag.trim().eq_ignore_ascii_case(&res.tag)
+                {
+                    self.draft_rule_set.source_type = RuleSetSourceType::Local;
+                    self.draft_rule_set.path_or_url = path_str;
+                    self.draft_rule_set.source_url = res.source_url.clone();
+                    self.draft_rule_set.remote_etag = res.etag.clone();
+                    self.draft_rule_set.remote_last_modified = res.last_modified.clone();
+                    self.draft_rule_set_error = None;
+                } else if let Some(rs) = self
+                    .settings
+                    .rule_sets
+                    .iter_mut()
+                    .find(|r| r.tag.trim().eq_ignore_ascii_case(&res.tag))
+                {
+                    rs.source_type = RuleSetSourceType::Local;
+                    rs.path_or_url = path_str;
+                    rs.source_url = res.source_url.clone();
+                    rs.remote_etag = res.etag.clone();
+                    rs.remote_last_modified = res.last_modified.clone();
+                    self.persist();
+                }
+                if let Some(check) = &mut self.last_check {
+                    check
+                        .rule_set_updates
+                        .retain(|u| !u.tag.eq_ignore_ascii_case(&res.tag));
+                }
+                let has_more = !self.rule_set_dl_queue.is_empty();
+                if has_more {
+                    self.status_message = Some((
+                        format!(
+                            "Updated rule set '{}' ({}). Downloading next...",
+                            res.tag,
+                            format_bytes(res.bytes)
+                        ),
+                        false,
+                    ));
+                    self.start_next_queued_rule_set_download(ctx.clone());
+                } else {
+                    let restart_hint = if self.runner.is_running() {
+                        " Click Apply & Restart to reload."
+                    } else {
+                        ""
+                    };
+                    self.status_message = Some((
+                        format!(
+                            "Saved rule set '{}' ({}) to local cache.{restart_hint}",
+                            res.tag,
+                            format_bytes(res.bytes)
+                        ),
+                        false,
+                    ));
+                }
+            }
+            Ok(Err(err)) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                self.rule_set_dl_queue.clear();
+                if self.editing_rule_set_idx.is_some() {
+                    self.draft_rule_set_error = Some(err.clone());
+                }
+                self.status_message = Some((err, true));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.rule_set_dl_rx = None;
+                self.rule_set_downloading_tag = None;
+                self.rule_set_dl_queue.clear();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn open_new_rule_set(&mut self) {
+        self.draft_rule_set = RuleSetConfig::default();
+        self.draft_rule_set_error = None;
+        self.editing_rule_set_idx = Some(None);
+    }
+
+    fn open_edit_rule_set(&mut self, idx: usize) {
+        if let Some(rs) = self.settings.rule_sets.get(idx).cloned() {
+            self.draft_rule_set = rs;
+            self.draft_rule_set_error = None;
+            self.editing_rule_set_idx = Some(Some(idx));
+        }
+    }
+
+    fn add_preset_rule_set(&mut self, preset: RuleSetConfig) -> bool {
+        if self
+            .settings
+            .rule_sets
+            .iter()
+            .any(|r| r.tag.trim().eq_ignore_ascii_case(preset.tag.trim()))
+        {
+            return false;
+        }
+        self.settings.rule_sets.push(preset);
+        true
     }
 
     fn poll_connections(&mut self, ctx: &egui::Context) {
@@ -453,9 +635,12 @@ impl HelmXApp {
         self.update_error = None;
         self.dismissed_helmx_banner = false;
         self.dismissed_sing_box_banner = false;
+        self.dismissed_rule_sets_banner = false;
+        let local_rs = self.local_rule_set_checks();
         self.update_rx = Some(spawn_update_check(
             self.base_dir.clone(),
             self.proxy_config(),
+            local_rs,
             ctx,
         ));
     }
@@ -786,6 +971,55 @@ impl HelmXApp {
                         }
                         if ui.small_button("Later").clicked() {
                             self.dismissed_sing_box_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        if !self.dismissed_rule_sets_banner
+            && let Some(tags) = self.last_check.as_ref().and_then(|c| {
+                if c.rule_set_updates.is_empty() {
+                    None
+                } else {
+                    Some(
+                        c.rule_set_updates
+                            .iter()
+                            .map(|u| u.tag.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            })
+        {
+            let label = if tags.len() == 1 {
+                format!("Rule set update available: {}", tags[0])
+            } else {
+                format!("Rule set updates available ({}): {}", tags.len(), tags.join(", "))
+            };
+            let downloading = self.rule_set_dl_rx.is_some();
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(42, 34, 18))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(245, 190, 75)))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .corner_radius(egui::CornerRadius::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(252, 211, 77), label);
+                        let btn_text = if downloading {
+                            "Updating..."
+                        } else if tags.len() == 1 {
+                            "Update Rule Set"
+                        } else {
+                            "Update Rule Sets"
+                        };
+                        if ui
+                            .add_enabled(!downloading, egui::Button::new(btn_text).small())
+                            .clicked()
+                        {
+                            self.start_rule_set_updates(ui.ctx().clone());
+                        }
+                        if ui.small_button("Later").clicked() {
+                            self.dismissed_rule_sets_banner = true;
                         }
                     });
                 });
@@ -1140,6 +1374,12 @@ impl HelmXApp {
                     Tab::TrafficRules,
                     format!("Host & Port ({})", self.settings.traffic_rules.len()),
                 );
+                let rs_label = if self.settings.rule_sets.is_empty() {
+                    "Rule Sets".to_string()
+                } else {
+                    format!("Rule Sets ({})", self.settings.rule_sets.len())
+                };
+                ui.selectable_value(&mut self.active_tab, Tab::RuleSets, rs_label);
                 ui.selectable_value(&mut self.active_tab, Tab::Processes, "Running Processes");
                 let conn_label = if self.runner.active_api().is_some()
                     && !self.connections_snapshot.connections.is_empty()
@@ -1525,6 +1765,26 @@ impl HelmXApp {
                     )
                     .wrap(),
                 );
+                if let Some(check) = &self.last_check
+                    && !check.rule_set_updates.is_empty()
+                {
+                    let rs_tags = check
+                        .rule_set_updates
+                        .iter()
+                        .map(|u| u.tag.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "Local rule set updates available: {rs_tags}"
+                            ))
+                            .color(egui::Color32::from_rgb(252, 211, 77))
+                            .small(),
+                        )
+                        .wrap(),
+                    );
+                }
             }
             if ui
                 .checkbox(
@@ -1551,6 +1811,20 @@ impl HelmXApp {
                         .clicked()
                 {
                     self.start_helmx_update(ui.ctx().clone(), ver, url, name);
+                }
+                let rs_has_updates = self
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|c| !c.rule_set_updates.is_empty());
+                if rs_has_updates
+                    && ui
+                        .add_enabled(
+                            self.rule_set_dl_rx.is_none(),
+                            egui::Button::new("Update Rule Sets"),
+                        )
+                        .clicked()
+                {
+                    self.start_rule_set_updates(ui.ctx().clone());
                 }
                 if find_sing_box_binary(&self.base_dir).is_none() {
                     if ui
@@ -1650,18 +1924,114 @@ impl HelmXApp {
             ui.heading("TUN & DNS");
             ui.add_space(6.0);
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("TUN interface name:");
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.settings.tun_interface_name)
-                            .desired_width(200.0),
+                            .desired_width(160.0),
                     )
                     .changed()
                 {
                     changed = true;
                 }
+                ui.separator();
+                ui.label("Stack:");
+                egui::ComboBox::from_id_salt("tun_stack_combo")
+                    .selected_text(self.settings.tun_stack.label())
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for st in [TunStack::Mixed, TunStack::System, TunStack::Gvisor] {
+                            if ui
+                                .selectable_value(&mut self.settings.tun_stack, st, st.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label("MTU:");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.tun_mtu_text).desired_width(64.0))
+                    .changed()
+                {
+                    if let Ok(mtu) = self.tun_mtu_text.trim().parse::<u16>()
+                        && (1280..=9000).contains(&mtu)
+                    {
+                        self.settings.tun_mtu = mtu;
+                        changed = true;
+                    }
+                }
             });
+            let mtu_invalid = self
+                .tun_mtu_text
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .is_none_or(|m| !(1280..=9000).contains(&m));
+            if mtu_invalid {
+                ui.colored_label(
+                    egui::Color32::from_rgb(240, 98, 98),
+                    "TUN MTU must be a number between 1280 and 9000.",
+                );
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Log level:");
+                egui::ComboBox::from_id_salt("core_log_level_combo")
+                    .selected_text(self.settings.log_level.label())
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for lvl in [
+                            CoreLogLevel::Debug,
+                            CoreLogLevel::Info,
+                            CoreLogLevel::Warn,
+                            CoreLogLevel::Error,
+                        ] {
+                            if ui
+                                .selectable_value(&mut self.settings.log_level, lvl, lvl.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label("DNS strategy:");
+                egui::ComboBox::from_id_salt("dns_strategy_combo")
+                    .selected_text(self.settings.dns_strategy.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for strat in [
+                            DnsStrategy::PreferIpv4,
+                            DnsStrategy::PreferIpv6,
+                            DnsStrategy::Ipv4Only,
+                            DnsStrategy::Ipv6Only,
+                        ] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.settings.dns_strategy,
+                                    strat,
+                                    strat.label(),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+
+            if ui
+                .checkbox(
+                    &mut self.settings.enable_ipv6,
+                    "Enable IPv6 on TUN (adds fdfe:dcba:9876::1/126)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
 
             ui.horizontal(|ui| {
                 ui.label("DNS mode:");
@@ -1884,11 +2254,17 @@ impl HelmXApp {
                                 ImportedData::Full(s) => s
                                     .traffic_rules
                                     .iter()
-                                    .try_for_each(validate_traffic_rule),
+                                    .try_for_each(validate_traffic_rule)
+                                    .and_then(|()| {
+                                        s.rule_sets.iter().try_for_each(validate_rule_set)
+                                    }),
                                 ImportedData::RulesOnly(r) => r
                                     .traffic_rules
                                     .iter()
-                                    .try_for_each(validate_traffic_rule),
+                                    .try_for_each(validate_traffic_rule)
+                                    .and_then(|()| {
+                                        r.rule_sets.iter().try_for_each(validate_rule_set)
+                                    }),
                             };
                             match validation {
                                 Ok(()) => match imported {
@@ -1899,6 +2275,7 @@ impl HelmXApp {
                                         } else {
                                             String::new()
                                         };
+                                        self.tun_mtu_text = self.settings.tun_mtu.to_string();
                                         self.clear_proxy_test();
                                         changed = true;
                                         self.status_message = Some((
@@ -1909,6 +2286,9 @@ impl HelmXApp {
                                     ImportedData::RulesOnly(r) => {
                                         self.settings.traffic_rules = r.traffic_rules;
                                         self.settings.rules = r.rules;
+                                        if !r.rule_sets.is_empty() {
+                                            self.settings.rule_sets = r.rule_sets;
+                                        }
                                         changed = true;
                                         self.status_message = Some((
                                             format!("Imported rules from {}", path.display()),
@@ -2861,6 +3241,497 @@ impl HelmXApp {
         }
     }
 
+    fn render_rule_sets_tab(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "GeoIP / GeoSite rule sets (.srs or .json), evaluated after Host & Port rules and before Process Rules.",
+                )
+                .color(egui::Color32::LIGHT_GRAY),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ New Rule Set").clicked() {
+                self.open_new_rule_set();
+            }
+            if ui
+                .button("+ Iran Bypass (GeoSite + GeoIP)")
+                .on_hover_text("Add geosite-ir.srs and geoip-ir.srs routed Direct")
+                .clicked()
+            {
+                let a = self.add_preset_rule_set(preset_iran_geosite());
+                let b = self.add_preset_rule_set(preset_iran_geoip());
+                if a || b {
+                    self.persist();
+                    self.status_message = Some((
+                        "Added Iran Bypass rule sets. Click Apply & Restart to activate."
+                            .to_string(),
+                        false,
+                    ));
+                } else {
+                    self.status_message =
+                        Some(("Iran Bypass rule sets are already added.".to_string(), false));
+                }
+            }
+            if ui
+                .button("+ Block Ads")
+                .on_hover_text("Add geosite-category-ads-all.srs with action Block")
+                .clicked()
+            {
+                if self.add_preset_rule_set(preset_block_ads()) {
+                    self.persist();
+                    self.status_message = Some((
+                        "Added Block Ads rule set. Click Apply & Restart to activate."
+                            .to_string(),
+                        false,
+                    ));
+                } else {
+                    self.status_message =
+                        Some(("Block Ads rule set is already added.".to_string(), false));
+                }
+            }
+            if ui.button("Check Config").clicked() && self.validate_proxy_input().is_ok() {
+                self.persist();
+                match self.runner.check_config(&self.base_dir, &self.settings) {
+                    Ok(msg) => self.status_message = Some((msg, false)),
+                    Err(e) => self.status_message = Some((e, true)),
+                }
+            }
+            if let Some(tag) = self.rule_set_downloading_tag.as_deref() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(56, 189, 248),
+                    format!("Downloading {tag}..."),
+                );
+            }
+        });
+        ui.add_space(6.0);
+        ui.separator();
+
+        if self.settings.rule_sets.is_empty() {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(
+                    "No rule sets configured yet. Use '+ Iran Bypass (GeoSite + GeoIP)', '+ Block Ads', or '+ New Rule Set'.",
+                )
+                .wrap(),
+            );
+            return;
+        }
+
+        let len = self.settings.rule_sets.len();
+        let mut changed = false;
+        let mut edit_idx: Option<usize> = None;
+        let mut remove_idx: Option<usize> = None;
+        let mut move_swap: Option<(usize, usize)> = None;
+        let mut download_idx: Option<usize> = None;
+        let downloading = self.rule_set_dl_rx.is_some();
+        let outdated_tags: Vec<String> = self
+            .last_check
+            .as_ref()
+            .map(|c| c.rule_set_updates.iter().map(|u| u.tag.clone()).collect())
+            .unwrap_or_default();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("rule_sets_grid")
+                .num_columns(8)
+                .striped(true)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("On");
+                    ui.strong("Tag");
+                    ui.strong("Name");
+                    ui.strong("Type");
+                    ui.strong("Source");
+                    ui.strong("Action");
+                    ui.strong("DNS");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    for (idx, rs) in self.settings.rule_sets.iter_mut().enumerate() {
+                        if ui.checkbox(&mut rs.enabled, "").changed() {
+                            changed = true;
+                        }
+                        show_path_cell(ui, Some(rs.tag.trim()), 18);
+                        let name_display = if rs.name.trim().is_empty() {
+                            "—"
+                        } else {
+                            rs.name.trim()
+                        };
+                        show_path_cell(ui, Some(name_display), 22);
+                        let src_type = match rs.source_type {
+                            RuleSetSourceType::Remote => "Remote",
+                            RuleSetSourceType::Local => "Local",
+                        };
+                        ui.label(src_type);
+                        show_path_cell(ui, Some(rs.path_or_url.trim()), 30);
+
+                        let (action_text, action_color) = match rs.action {
+                            RuleAction::Proxy => ("Proxy", egui::Color32::from_rgb(56, 189, 248)),
+                            RuleAction::Direct => ("Direct", egui::Color32::from_rgb(76, 209, 128)),
+                            RuleAction::Block => ("Block", egui::Color32::from_rgb(240, 98, 98)),
+                        };
+                        ui.colored_label(action_color, action_text);
+                        ui.label(if rs.apply_to_dns { "Yes" } else { "No" });
+
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                .clicked()
+                            {
+                                move_swap = Some((idx, idx - 1));
+                            }
+                            if ui
+                                .add_enabled(idx + 1 < len, egui::Button::new("↓").small())
+                                .clicked()
+                            {
+                                move_swap = Some((idx, idx + 1));
+                            }
+                            if rs.source_type == RuleSetSourceType::Remote
+                                && ui
+                                    .add_enabled(!downloading, egui::Button::new("Save").small())
+                                    .on_hover_text(
+                                        "Download this remote rule set locally into config/rule-sets/",
+                                    )
+                                    .clicked()
+                            {
+                                download_idx = Some(idx);
+                            } else if rs.source_type == RuleSetSourceType::Local
+                                && !rs.source_url.trim().is_empty()
+                            {
+                                let is_outdated = outdated_tags
+                                    .iter()
+                                    .any(|t| t.eq_ignore_ascii_case(rs.tag.trim()));
+                                let btn = if is_outdated {
+                                    egui::Button::new(
+                                        egui::RichText::new("Update")
+                                            .color(egui::Color32::from_rgb(20, 16, 4))
+                                            .small(),
+                                    )
+                                    .fill(egui::Color32::from_rgb(245, 190, 75))
+                                } else {
+                                    egui::Button::new("Update").small()
+                                };
+                                let tip = if is_outdated {
+                                    "A newer version is available — click to download"
+                                } else {
+                                    "Re-download from the saved source URL"
+                                };
+                                if ui.add_enabled(!downloading, btn).on_hover_text(tip).clicked() {
+                                    download_idx = Some(idx);
+                                }
+                            }
+                            if ui.small_button("Edit").clicked() {
+                                edit_idx = Some(idx);
+                            }
+                            if ui.small_button("Del").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some((a, b)) = move_swap {
+            self.settings.rule_sets.swap(a, b);
+            changed = true;
+        }
+        if let Some(idx) = remove_idx {
+            self.settings.rule_sets.remove(idx);
+            changed = true;
+        }
+        if let Some(idx) = download_idx
+            && let Some(rs) = self.settings.rule_sets.get(idx).cloned()
+        {
+            let dl_url = if rs.source_type == RuleSetSourceType::Remote {
+                rs.path_or_url.clone()
+            } else {
+                rs.source_url.clone()
+            };
+            self.rule_set_downloading_tag = Some(rs.tag.clone());
+            self.rule_set_dl_rx = Some(spawn_rule_set_download(
+                self.base_dir.clone(),
+                rs.tag,
+                dl_url,
+                rs.use_proxy_for_download,
+                self.proxy_config(),
+                ui.ctx().clone(),
+            ));
+        }
+        if let Some(idx) = edit_idx {
+            self.open_edit_rule_set(idx);
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn render_rule_set_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_idx) = self.editing_rule_set_idx else {
+            return;
+        };
+        let title = if target_idx.is_some() {
+            "Edit Rule Set"
+        } else {
+            "New Rule Set"
+        };
+
+        let mut close_dialog = false;
+        let mut save_rs = false;
+        let mut download_draft = false;
+        let downloading = self.rule_set_dl_rx.is_some();
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("rule_set_form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Enabled:");
+                        ui.checkbox(&mut self.draft_rule_set.enabled, "");
+                        ui.end_row();
+
+                        ui.label("Tag:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_rule_set.tag)
+                                .hint_text("e.g. geosite-ir or geoip-ir")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_rule_set.name)
+                                .hint_text("Optional display label")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Source type:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_rule_set.source_type,
+                                RuleSetSourceType::Remote,
+                                "Remote URL",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.source_type,
+                                RuleSetSourceType::Local,
+                                "Local file",
+                            );
+                        });
+                        ui.end_row();
+
+                        let src_label = match self.draft_rule_set.source_type {
+                            RuleSetSourceType::Remote => "URL:",
+                            RuleSetSourceType::Local => "File path:",
+                        };
+                        ui.label(src_label);
+                        ui.horizontal(|ui| {
+                            let hint = match self.draft_rule_set.source_type {
+                                RuleSetSourceType::Remote => {
+                                    "https://raw.githubusercontent.com/.../geosite-ir.srs"
+                                }
+                                RuleSetSourceType::Local => "Path to .srs or .json file",
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.draft_rule_set.path_or_url)
+                                    .hint_text(hint)
+                                    .desired_width(250.0),
+                            );
+                            match self.draft_rule_set.source_type {
+                                RuleSetSourceType::Local => {
+                                    if ui.button("Browse...").clicked()
+                                        && let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Rule Set", &["srs", "json"])
+                                            .pick_file()
+                                    {
+                                        self.draft_rule_set.path_or_url =
+                                            path.to_string_lossy().to_string();
+                                    }
+                                }
+                                RuleSetSourceType::Remote => {
+                                    if ui
+                                        .add_enabled(!downloading, egui::Button::new("Save Local"))
+                                        .on_hover_text(
+                                            "Download file to config/rule-sets/ and switch to Local",
+                                        )
+                                        .clicked()
+                                    {
+                                        download_draft = true;
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Action:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Direct,
+                                "Direct",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Proxy,
+                                "Proxy",
+                            );
+                            ui.radio_value(
+                                &mut self.draft_rule_set.action,
+                                RuleAction::Block,
+                                "Block",
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label("DNS rules:");
+                        ui.checkbox(
+                            &mut self.draft_rule_set.apply_to_dns,
+                            "Apply in dns.rules (use for GeoSite, leave off for GeoIP)",
+                        );
+                        ui.end_row();
+
+                        if self.draft_rule_set.source_type == RuleSetSourceType::Remote
+                            || !self.draft_rule_set.source_url.trim().is_empty()
+                        {
+                            ui.label("Download:");
+                            ui.checkbox(
+                                &mut self.draft_rule_set.use_proxy_for_download,
+                                "Use upstream proxy (download_detour: proxy-out)",
+                            );
+                            ui.end_row();
+                        }
+
+                        if self.draft_rule_set.source_type == RuleSetSourceType::Remote {
+                            ui.label("Update interval:");
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.draft_rule_set.update_interval,
+                                )
+                                .hint_text("e.g. 1d, 7d")
+                                .desired_width(100.0),
+                            );
+                            ui.end_row();
+                        } else if !self.draft_rule_set.source_url.trim().is_empty() {
+                            ui.label("Source URL:");
+                            ui.horizontal(|ui| {
+                                let url_text = self.draft_rule_set.source_url.clone();
+                                show_path_cell(ui, Some(url_text.as_str()), 34);
+                                if ui
+                                    .add_enabled(!downloading, egui::Button::new("Update").small())
+                                    .on_hover_text("Re-download from this URL into config/rule-sets/")
+                                    .clicked()
+                                {
+                                    download_draft = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+
+                if let Some(err) = &self.draft_rule_set_error {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(err)
+                                .color(egui::Color32::from_rgb(240, 98, 98))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save Rule Set").clicked() {
+                        save_rs = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+
+        if download_draft {
+            let mut check_rs = self.draft_rule_set.clone();
+            let dl_url = if check_rs.source_type == RuleSetSourceType::Remote {
+                check_rs.path_or_url.clone()
+            } else {
+                check_rs.source_type = RuleSetSourceType::Remote;
+                check_rs.path_or_url = check_rs.source_url.clone();
+                check_rs.source_url.clone()
+            };
+            match validate_rule_set(&check_rs) {
+                Ok(()) => {
+                    self.draft_rule_set_error = None;
+                    self.rule_set_downloading_tag = Some(check_rs.tag.clone());
+                    self.rule_set_dl_rx = Some(spawn_rule_set_download(
+                        self.base_dir.clone(),
+                        check_rs.tag,
+                        dl_url,
+                        check_rs.use_proxy_for_download,
+                        self.proxy_config(),
+                        ctx.clone(),
+                    ));
+                }
+                Err(err) => {
+                    self.draft_rule_set_error = Some(err);
+                }
+            }
+        }
+        if save_rs {
+            match validate_rule_set(&self.draft_rule_set) {
+                Ok(()) => {
+                    let clean_tag = self.draft_rule_set.tag.trim().to_string();
+                    let dup = self
+                        .settings
+                        .rule_sets
+                        .iter()
+                        .enumerate()
+                        .any(|(i, existing)| {
+                            target_idx != Some(i)
+                                && existing.tag.trim().eq_ignore_ascii_case(&clean_tag)
+                        });
+                    if dup {
+                        self.draft_rule_set_error =
+                            Some(format!("A rule set with tag '{clean_tag}' already exists."));
+                    } else {
+                        let mut rs = self.draft_rule_set.clone();
+                        rs.tag = clean_tag;
+                        rs.path_or_url = rs.path_or_url.trim().to_string();
+                        rs.update_interval = rs.update_interval.trim().to_string();
+                        match target_idx {
+                            Some(idx) if idx < self.settings.rule_sets.len() => {
+                                self.settings.rule_sets[idx] = rs;
+                            }
+                            _ => {
+                                self.settings.rule_sets.push(rs);
+                            }
+                        }
+                        self.persist();
+                        self.status_message = Some(("Rule set saved.".to_string(), false));
+                        close_dialog = true;
+                    }
+                }
+                Err(err) => {
+                    self.draft_rule_set_error = Some(err);
+                }
+            }
+        }
+        if close_dialog {
+            self.editing_rule_set_idx = None;
+            self.draft_rule_set_error = None;
+        }
+    }
+
     fn render_traffic_rule_dialog(&mut self, ctx: &egui::Context) {
         let Some(target_idx) = self.editing_rule_idx else {
             return;
@@ -3070,6 +3941,7 @@ impl eframe::App for HelmXApp {
 
         self.poll_updates(ui.ctx());
         self.poll_proxy_test();
+        self.poll_rule_set_download(ui.ctx());
         self.poll_connections(ui.ctx());
 
         let tray_tip = match self.runner.state() {
@@ -3105,7 +3977,11 @@ impl eframe::App for HelmXApp {
             }
         }
 
-        if self.runner.is_running() || self.active_download.is_some() || self.checking_updates {
+        if self.runner.is_running()
+            || self.active_download.is_some()
+            || self.checking_updates
+            || self.rule_set_dl_rx.is_some()
+        {
             let interval = if self.active_tab == Tab::Connections
                 && self.runner.active_api().is_some()
                 && !self.connections_paused
@@ -3123,6 +3999,7 @@ impl eframe::App for HelmXApp {
         egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
             Tab::Rules => self.render_rules_tab(ui),
             Tab::TrafficRules => self.render_traffic_rules_tab(ui),
+            Tab::RuleSets => self.render_rule_sets_tab(ui),
             Tab::Processes => self.render_processes_tab(ui),
             Tab::Connections => self.render_connections_tab(ui),
             Tab::Settings => self.render_settings_tab(ui),
@@ -3130,6 +4007,7 @@ impl eframe::App for HelmXApp {
         });
 
         self.render_traffic_rule_dialog(ui.ctx());
+        self.render_rule_set_dialog(ui.ctx());
         self.render_close_dialog(ui.ctx());
     }
 }
