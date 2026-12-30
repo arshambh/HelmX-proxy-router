@@ -676,6 +676,9 @@ HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-
         let mut ui_only = base.clone();
         ui_only.auto_check_updates = !base.auto_check_updates;
         ui_only.close_behavior = crate::models::CloseBehavior::MinimizeToTray;
+        ui_only
+            .dialog_sizes
+            .insert("traffic_rule".to_string(), [720, 560]);
         assert!(!runner.is_dirty(&ui_only));
 
         // Credential, protocol, and rule changes must mark TUN as pending restart.

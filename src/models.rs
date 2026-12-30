@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -656,6 +657,9 @@ pub struct AppSettings {
     pub rules: Vec<ProcessRule>,
     #[serde(default)]
     pub rule_sets: Vec<RuleSetConfig>,
+    /// Saved modal dialog sizes (`[width, height]` in logical pixels, UI-only).
+    #[serde(default)]
+    pub dialog_sizes: BTreeMap<String, [u16; 2]>,
 }
 
 impl AppSettings {
@@ -700,6 +704,7 @@ impl Default for AppSettings {
             traffic_rules: Vec::new(),
             rules: Vec::new(),
             rule_sets: Vec::new(),
+            dialog_sizes: BTreeMap::new(),
         }
     }
 }
