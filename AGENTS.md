@@ -6,7 +6,7 @@
 - **UI Framework:** `eframe` / `egui` (`0.38.1`) — English-only, native desktop, no WebView2 or .NET runtime required
 - **Core Engine:** `sing-box` (`v1.14.11`, located in `core/sing-box[.exe]`, on `PATH`, or auto-downloaded on startup when missing)
 - **Crates:** `eframe`, `egui`, `serde`, `serde_json`, `sysinfo` (`0.40.5`), `rfd` (`0.18.0`), `raw-window-handle` (`0.6.2`), `ureq` (`3.6.1`, `native-tls`, `socks-proxy`, `json`, `gzip`), `zip` (`9.10.1`, `deflate-flate2`), `tar` (`0.4.47`), `flate2` (`1.1.11`); Windows-only: `windows-sys` (`0.101.0`), `winresource` (`0.1.34`); Unix-only: `libc` (`0.2`)
-- **Goal:** Lightweight cross-platform rule-based proxy router creating a `sing-box` TUN interface (`HelmXTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routing traffic to a user-configured upstream proxy (SOCKS5 or HTTP; **no hardcoded default IP/port** — saved in `config/rules.json` and validated before start).
+- **Goal:** Lightweight cross-platform rule-based proxy router creating a `sing-box` TUN interface (`HelmXTun` on Windows, `helmx0` on Linux, `utun9` on macOS) and routing traffic to a user-configured upstream proxy (SOCKS5, HTTP, or HTTPS, with optional username/password auth; **no hardcoded default IP/port** — saved in `config/rules.json` and validated before start).
 
 ## 2. Folder Structure
 ```text
@@ -28,17 +28,19 @@ HelmX/
     helmx.ico                # Multi-resolution Windows icon (16–256px)
   README.md                  # User setup and usage guide (Persian default)
   README.en.md               # User setup and usage guide (English)
+  plan.md                    # Roadmap of remaining/planned HelmX features (Persian)
   AGENTS.md                  # Project guidelines for contributors & agents
   src/
     main.rs                  # Entry point (windows_subsystem = "windows" in release) & viewport icon
-    models.rs                # AppSettings, ProcessRule, TrafficRule, DNS enums, platform helpers, config I/O
-    config_gen.rs            # Pure sing-box v1.12–1.14+ JSON generator, IP/host/port/DNS parsers & unit tests
+    models.rs                # AppSettings, ProcessRule, TrafficRule, DNS/proxy enums, import/export helpers, platform helpers, config I/O
+    config_gen.rs            # Pure sing-box v1.12–1.14+ JSON generator (with optional LiveApiConfig), IP/host/port/DNS parsers & unit tests
+    connections.rs           # Live connections monitor client via loopback clash_api (/connections polling, speeds, close actions, tests)
     job_object.rs            # Windows Job Object (KILL_ON_JOB_CLOSE) / Unix SIGTERM teardown + elevation check
     process_list.rs          # Running process enumeration & grouping via sysinfo
-    runner.rs                # sing-box check/start/stop/restart, Wintun delay, ANSI stripping & LogEntry buffer
+    runner.rs                # sing-box check/start/stop/restart, loopback clash_api allocation, is_dirty() tracking, Wintun delay, ANSI stripping & LogEntry buffer
     tray.rs                  # Native Win32 system tray (Shell_NotifyIconW) + non-Windows stub
-    updater.rs               # Semver checks (NativeTls), OS/arch sing-box auto-download, progress & self-update
-    app.rs                   # egui UI (Process Rules, Host & Port, Running Processes, Settings, Logs)
+    updater.rs               # Semver checks (NativeTls), proxy connectivity test, OS/arch sing-box auto-download, progress & self-update
+    app.rs                   # egui UI (Process Rules, Host & Port, Running Processes, Connections, Settings, Logs)
   core/                      # Unversioned sing-box[.exe] + libcronet.dll (gitignored)
   dist/                      # Portable release output: HelmX[.exe] + core/ (gitignored)
   config/                    # Runtime JSON files: rules.json, singbox-runtime.json (gitignored)
@@ -47,6 +49,17 @@ HelmX/
 ## 3. Architecture & Safety Rules (Mandatory)
 - **Decouple UI from core config generation:** Keep `config_gen.rs` pure and unit-tested. Never build `sing-box` JSON directly inside `app.rs`.
 - **Always require explicit proxy IP & port:** `AppSettings::default()` uses `proxy_host = ""` and `proxy_port = 0`. Validate both before `Start TUN`, `Apply & Restart`, and `Check Config`. Persist changes immediately to `config/rules.json` via atomic `.tmp` + `fs::rename`.
+- **Pending changes & explicit restart:** Saving a `ProcessRule` or `TrafficRule` calls `persist()` only and does **not** restart `sing-box` automatically. Track runtime-relevant drift with `runner.is_dirty(&settings)` (`settings_affect_tun` in `runner.rs`, including `enable_live_monitor`) to show the `● Pending Changes` badge and highlight `Apply & Restart`.
+- **Live connections monitor & loopback API security:**
+  - Controlled by `settings.enable_live_monitor` (default `true`, toggled in **Settings & Exclusions**).
+  - `SingBoxRunner::allocate_live_api()` binds an ephemeral port on `127.0.0.1:0` and generates a random hex bearer secret per run, passing `LiveApiConfig` to `generate_singbox_config_with_api()` only when starting `sing-box run` (omitted in `check_config`). Never expose `clash_api` on non-loopback interfaces or without a secret.
+  - `app.rs` polls `GET /connections` every `1s` on a background thread (`connections.rs`, `2s` global timeout) only while `Tab::Connections` is active, unpaused, and TUN is running.
+  - Quick rule creation (`+ Rule` via `open_quick_rule_from_connection`) pre-fills `applications`, `target_hosts`, `target_ports`, and `protocol` from the clicked connection and toggles `action` (`Proxy` ↔ `Direct`).
+- **Import / export hygiene:**
+  - `export_settings_json(settings, include_credentials)` strips `proxy_username` and `proxy_password` by default (`export_include_credentials: false`).
+  - `export_rules_only_json(settings)` exports only `traffic_rules` and `rules`.
+  - `parse_import_json(raw)` auto-detects full settings vs rules-only JSON payloads and runs `migrate_legacy_names` on full settings imports.
+- **No third-party branding in app source:** Do not reference `Proxifier` in `src/` UI strings or comments.
 - **Always validate before starting TUN:** `SingBoxRunner::start` must run `sing-box check -c config/singbox-runtime.json` and abort cleanly on failure before spawning `sing-box run`.
 - **Safe child teardown & Wintun cleanup:**
   - On **Windows**, assign every spawned `sing-box.exe` to `ChildJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), spawn with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` (`0x0800_0000 | 0x0000_0200`), `NO_COLOR=1`, and **explicit `stdin(Stdio::null())`** (prevents `ERROR_INVALID_HANDLE` / `os error 6` after `AttachConsole` + `FreeConsole` invalidates inherited stdin), and stop gracefully via `AttachConsole` + `CTRL_BREAK_EVENT` (wait up to `3s`, fallback to `kill()`). Before spawning, remove any **disconnected** ghost `SWD\Wintun\{GUID}` adapter whose registry `Connection\Name` matches `tun_interface_name` via `pnputil /remove-device`.
@@ -65,9 +78,13 @@ HelmX/
   2. `{ "protocol": "dns", "action": "hijack-dns" }`
   3. `ip_is_private: true` → `direct-out` (when enabled)
   4. Loop-prevention exclusions (`process_name`) → `direct-out`
-  5. Proxifier-style `traffic_rules` (Applications, Target Hosts, Target Ports, Protocol → `Proxy` / `Direct` / `Block`), evaluated top-to-bottom
+  5. Prioritized `traffic_rules` (Applications, Target Hosts, Target Ports, Protocol → `Proxy` / `Direct` / `Block`), evaluated top-to-bottom (all specified fields in a rule are ANDed together)
   6. Simple `ProcessRule` entries (`process_name` / `process_path`) matching `Whitelist` / `Blacklist`
   7. `route.final` (`direct-out` for `Whitelist`, `proxy-out` for `Blacklist`)
+- **Upstream proxy & optional `clash_api`:**
+  - `ProxyProtocol::Socks5` → `"type": "socks"` (`"version": "5"`); `ProxyProtocol::Http` → `"type": "http"`; `ProxyProtocol::Https` → `"type": "http"` with `"tls": { "enabled": true }`. Include `username`/`password` only when set (password without username fails validation).
+  - Include outbound resilience defaults (`connect_timeout: "10s"`, `tcp_keep_alive: "30s"`, `tcp_keep_alive_interval: "10s"`) and DNS defaults (`timeout: "5s"`, `cache_capacity: 4096`, `optimistic: { enabled: true, timeout: "1h" }`).
+  - Emit `experimental.clash_api` (`external_controller` + `secret`) **only** when `LiveApiConfig` is passed to `generate_singbox_config_with_api`.
 - **Host & Port parsing (`config_gen.rs`):**
   - Split multi-item inputs on `;`, `,`, `\n`, `\r` (`Any` / `*` treated as match-all).
   - `Target Hosts`: exact domain → `domain`, `*.suffix` / `.suffix` / `*suffix` → `domain_suffix`, `*keyword*` → `domain_keyword`, IP → `ip_cidr` (`/32` or `/128`), CIDR → `ip_cidr`, IPv4 range (`a.b.c.d-e.f.g.h`) → minimal CIDRs, trailing IPv4 wildcard (`10.*.*.*`, `192.168.*.*`, `172.16.5.*`) → CIDR. Reject non-trailing IPv4 wildcards like `10.*.1.*`.
@@ -90,6 +107,11 @@ HelmX/
   - Keep `Process Rules` manual add box as a **single-line input** (`TextEdit::singleline`), supporting `,` / `;` splitting.
   - Use **multi-line `textarea`** (`TextEdit::multiline`) for `Host & Port` rule fields (`Applications`, `Target Hosts`, `Target Ports`), `Proxy DNS servers`, `Direct DNS servers`, and `Route Exclude Addresses`.
   - Truncate long table values with `truncate_middle` + full monospace hover tooltip, and always wrap error/warning labels (`.wrap()`) so text is never clipped.
+  - **Filtering & process lock conventions:**
+    - `Process Rules` supports search (`rules_search`).
+    - `Host & Port` supports search (`traffic_rules_search`), status/action filter (`TrafficRuleFilter`: `All`/`Proxy`/`Direct`/`Block`/`Disabled`), and `⤒`/`↑`/`↓`/`⤓` reordering (disabled while filtered so rule indices stay accurate).
+    - `Connections` supports `Search`, a `Process:` dropdown (`collect_connection_process_counts`, case-insensitive grouping with active counts and keeping a locked process visible with `(0)` when idle), outbound filter (`ConnectionsFilter`: `All`/`Proxy`/`Direct`), `Lock`/`Unlock` button plus clickable process name (`connections_pinned_process: Option<String>`), a `● Locked:` summary banner with filtered connection count and transfer rates/totals, and a `Clear` button resetting search, outbound filter, and lock.
+  - **Glyphs:** Stick to ASCII text labels and simple symbols already supported by `egui`'s default font (`●`, `✓`, `✗`, `×`, `↑`, `↓`, `—`, `…`, `⤒`, `⤓`) rather than color emojis.
 - **Cross-platform discipline:** Gate all Win32/Unix APIs with `#[cfg(windows)]` / `#[cfg(unix)]`. Never hardcode `.exe` extensions or `HelmXTun` outside `models.rs` helpers (`sing_box_binary_name()`, `default_tun_interface_name()`, `default_excluded_processes()`). On macOS, TUN interface names must match `utun[0-9]*`.
 - **Windows batch scripts:** Avoid unescaped `)` inside `if/else (...)` blocks (use flat `goto` labels) and use `set /p "_=Press Enter to close..."` so scripts close only on Enter. Keep `.bat` files `CRLF` ASCII and `.sh` files `LF` UTF-8 without BOM.
 
@@ -104,7 +126,7 @@ Validate generated configs against the bundled core when modifying `config_gen.r
 ```powershell
 .\core\sing-box.exe check -c .\dist\config\singbox-runtime.json
 ```
-Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **28 tests**).
+Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat`, `setup-linux.sh` / `build-release-linux.sh`, `setup-macos.sh` / `build-release-macos.sh`). Keep builds at **`0 warnings / 0 errors`** and all unit tests passing (currently **40 tests**).
 
 - **GitHub Actions (`.github/workflows/release.yml`):**
   - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, `sing_box_version`, `bundle_sing_box`, and `create_release`.
