@@ -796,16 +796,29 @@ pub fn generate_singbox_config_with_api(
     }
 
     let use_failover = settings.enable_proxy_failover && !enabled_extra_proxies.is_empty();
+    let active_id = settings.active_proxy_id.trim();
+    let use_selector = !use_failover && !active_id.is_empty() && active_id != "proxy-primary";
+    if use_selector
+        && !enabled_extra_proxies
+            .iter()
+            .any(|ep| ep.id.trim() == active_id)
+    {
+        return Err(format!(
+            "Selected active proxy '{active_id}' is missing or disabled."
+        ));
+    }
+    let use_virtual_group = use_failover || use_selector;
+
     let mut valid_proxy_targets: BTreeSet<String> = BTreeSet::new();
     valid_proxy_targets.insert("proxy-out".to_string());
-    if use_failover {
+    if use_virtual_group {
         valid_proxy_targets.insert("proxy-primary".to_string());
     }
     for ep in &enabled_extra_proxies {
         valid_proxy_targets.insert(ep.id.trim().to_string());
     }
 
-    let primary_tag = if use_failover {
+    let primary_tag = if use_virtual_group {
         "proxy-primary"
     } else {
         "proxy-out"
@@ -860,6 +873,13 @@ pub fn generate_singbox_config_with_api(
             "interval": "1m",
             "tolerance": 150,
             "idle_timeout": "30m"
+        }));
+    } else if use_selector {
+        outbounds.push(json!({
+            "type": "selector",
+            "tag": "proxy-out",
+            "outbounds": failover_members,
+            "default": active_id
         }));
     }
 
@@ -2066,6 +2086,41 @@ mod tests {
             generate_singbox_config(&settings)
                 .unwrap_err()
                 .contains("bad-proc-proxy")
+        );
+    }
+
+    #[test]
+    fn manual_selector_uses_active_proxy_id_and_rejects_missing_target() {
+        let mut settings = AppSettings::default();
+        settings.proxy_host = "127.0.0.1".into();
+        settings.proxy_port = 10808;
+        settings.enable_proxy_failover = false;
+        settings.active_proxy_id = "proxy-us".into();
+        settings.extra_proxies.push(ProxyEndpoint {
+            enabled: true,
+            id: "proxy-us".into(),
+            name: "USA".into(),
+            host: "10.0.0.5".into(),
+            port: 10810,
+            protocol: ProxyProtocol::Socks5,
+            username: String::new(),
+            password: String::new(),
+        });
+
+        let val: Value = serde_json::from_str(&generate_singbox_config(&settings).unwrap()).unwrap();
+        let outs = val["outbounds"].as_array().unwrap();
+        assert!(outs.iter().any(|o| o["tag"] == "proxy-primary"));
+        assert!(outs.iter().any(|o| o["tag"] == "proxy-us"));
+        let sel = outs.iter().find(|o| o["tag"] == "proxy-out").unwrap();
+        assert_eq!(sel["type"], "selector");
+        assert_eq!(sel["default"], "proxy-us");
+        assert_eq!(sel["outbounds"], json!(["proxy-primary", "proxy-us"]));
+
+        settings.extra_proxies[0].enabled = false;
+        assert!(
+            generate_singbox_config(&settings)
+                .unwrap_err()
+                .contains("proxy-us")
         );
     }
 

@@ -443,6 +443,112 @@ pub enum ImportedData {
     RulesOnly(RulesOnlyExport),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedProxyUri {
+    pub protocol: ProxyProtocol,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+}
+
+fn percent_decode_userinfo(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parses a proxy URI like `socks5://user:pass@127.0.0.1:10808`, `http://host:8080`,
+/// or `https://[2001:db8::1]:8443` into structured fields.
+pub fn parse_proxy_uri(raw: &str) -> Result<ParsedProxyUri, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Proxy URI cannot be empty.".to_string());
+    }
+    let (scheme, rest) = trimmed
+        .split_once("://")
+        .ok_or_else(|| "Proxy URI must start with socks5://, http://, or https://.".to_string())?;
+    let protocol = match scheme.to_ascii_lowercase().as_str() {
+        "socks5" | "socks5h" | "socks" => ProxyProtocol::Socks5,
+        "http" => ProxyProtocol::Http,
+        "https" => ProxyProtocol::Https,
+        other => {
+            return Err(format!(
+                "Unsupported proxy protocol '{other}'. Use socks5://, http://, or https://."
+            ));
+        }
+    };
+
+    let without_path = rest.split(['/', '?', '#']).next().unwrap_or(rest).trim();
+    if without_path.is_empty() {
+        return Err("Proxy URI is missing host and port.".to_string());
+    }
+
+    let (username, password, hostport) = match without_path.rsplit_once('@') {
+        Some((auth, hp)) => match auth.split_once(':') {
+            Some((u, p)) => (
+                percent_decode_userinfo(u),
+                percent_decode_userinfo(p),
+                hp.trim(),
+            ),
+            None => (percent_decode_userinfo(auth), String::new(), hp.trim()),
+        },
+        None => (String::new(), String::new(), without_path),
+    };
+
+    if !password.is_empty() && username.trim().is_empty() {
+        return Err("Proxy username is required when password is set.".to_string());
+    }
+
+    let (host, port_str) = if let Some(after_open) = hostport.strip_prefix('[') {
+        let (h, after_close) = after_open
+            .split_once(']')
+            .ok_or_else(|| "Invalid IPv6 address in proxy URI.".to_string())?;
+        let p = after_close
+            .strip_prefix(':')
+            .ok_or_else(|| "Proxy URI must include a port (e.g. :10808).".to_string())?;
+        (h.trim().to_string(), p.trim())
+    } else {
+        let (h, p) = hostport
+            .rsplit_once(':')
+            .ok_or_else(|| "Proxy URI must include a port (e.g. :10808).".to_string())?;
+        (h.trim().to_string(), p.trim())
+    };
+
+    if host.is_empty() {
+        return Err("Proxy host cannot be empty.".to_string());
+    }
+    let port: u16 = port_str
+        .parse()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| format!("Invalid proxy port '{port_str}' (expected 1-65535)."))?;
+
+    Ok(ParsedProxyUri {
+        protocol,
+        host,
+        port,
+        username,
+        password,
+    })
+}
+
 pub fn export_settings_json(
     settings: &AppSettings,
     include_credentials: bool,
@@ -505,6 +611,9 @@ pub struct AppSettings {
     pub proxy_protocol: ProxyProtocol,
     pub proxy_username: String,
     pub proxy_password: String,
+    /// Active default proxy ID in Manual Select mode (`""` or `"proxy-primary"` = Main proxy).
+    #[serde(default)]
+    pub active_proxy_id: String,
     #[serde(default)]
     pub extra_proxies: Vec<ProxyEndpoint>,
     #[serde(default)]
@@ -563,6 +672,7 @@ impl Default for AppSettings {
             proxy_protocol: ProxyProtocol::Socks5,
             proxy_username: String::new(),
             proxy_password: String::new(),
+            active_proxy_id: String::new(),
             extra_proxies: Vec::new(),
             enable_proxy_failover: false,
             failover_test_url: default_failover_test_url(),
@@ -994,5 +1104,31 @@ mod tests {
         assert_eq!(parsed.dns_strategy, DnsStrategy::PreferIpv4);
         assert_eq!(parsed.log_level, CoreLogLevel::Info);
         assert!(parsed.rule_sets.is_empty());
+    }
+
+    #[test]
+    fn parse_proxy_uri_handles_schemes_auth_ipv6_and_validation() {
+        let s5 = parse_proxy_uri("socks5h://alice:p%40ss%3A1@127.0.0.1:10808/").unwrap();
+        assert_eq!(s5.protocol, ProxyProtocol::Socks5);
+        assert_eq!(s5.host, "127.0.0.1");
+        assert_eq!(s5.port, 10808);
+        assert_eq!(s5.username, "alice");
+        assert_eq!(s5.password, "p@ss:1");
+
+        let https = parse_proxy_uri("https://[2001:db8::1]:8443").unwrap();
+        assert_eq!(https.protocol, ProxyProtocol::Https);
+        assert_eq!(https.host, "2001:db8::1");
+        assert_eq!(https.port, 8443);
+        assert!(https.username.is_empty());
+
+        let http = parse_proxy_uri("http://proxy.example.com:8080").unwrap();
+        assert_eq!(http.protocol, ProxyProtocol::Http);
+        assert_eq!(http.host, "proxy.example.com");
+        assert_eq!(http.port, 8080);
+
+        assert!(parse_proxy_uri("ftp://1.2.3.4:21").is_err());
+        assert!(parse_proxy_uri("127.0.0.1:1080").is_err());
+        assert!(parse_proxy_uri("socks5://127.0.0.1").is_err());
+        assert!(parse_proxy_uri("socks5://:secret@127.0.0.1:1080").is_err());
     }
 }
