@@ -14,12 +14,15 @@ HelmX/
   Cargo.toml                 # Package metadata ("helmx"), target-gated deps & release profile
   build.rs                   # Embeds Windows icon, version info (from CARGO_PKG_VERSION) & UAC manifest
   build-release-windows.bat  # Removes old dist\HelmX.exe, builds release, copies to dist\, waits for Enter
-  build-release-linux.sh     # Removes old dist/HelmX, builds release, copies to dist/
-  build-release-macos.sh     # Removes old dist/HelmX, builds release (optional target arg), copies to dist/
+  build-release-linux.sh     # Removes old dist/HelmX, builds release & .deb (via packaging/), copies to dist/
+  build-release-macos.sh     # Removes old dist/HelmX, builds release, HelmX.app & .dmg (via packaging/), copies to dist/
+  packaging/
+    build-linux-deb.sh       # Builds installable HelmX-<tag>-linux-<arch>.deb (/opt/helmx, /usr/bin/helmx, .desktop, polkit)
+    build-macos-dmg.sh       # Builds HelmX.app (HelmX-bin + osascript launcher + .icns + ad-hoc codesign) & .dmg
   setup-windows.bat          # Flat goto-based setup (Rust, MSVC, sing-box); waits for Enter
   setup-linux.sh             # Linux prerequisites installer (apt GUI deps, Rust, sing-box)
   setup-macos.sh             # macOS prerequisites installer (Xcode CLT, Rust, sing-box)
-  .github/workflows/release.yml # Manual-only (workflow_dispatch) 4-OS matrix release workflow
+  .github/workflows/release.yml # Manual-only (workflow_dispatch) release workflow (windows-x64, linux-x64, combined macos)
   docs/
     index.html               # Bilingual (EN/FA) GitHub Pages landing site with live GitHub Releases API downloads
     helmx.png                # Site logo / favicon
@@ -33,7 +36,7 @@ HelmX/
   src/
     main.rs                  # Entry point (windows_subsystem = "windows" in release) & viewport icon
     autostart.rs             # Cross-platform OS login autostart (Windows Task Scheduler XML + path sync, Linux .desktop, macOS LaunchAgent)
-    models.rs                # AppSettings (incl. active_proxy_id), ProcessRule, TrafficRule, ProxyEndpoint, parse_proxy_uri, RuleSetConfig (+ presets), enums & I/O
+    models.rs                # AppSettings (incl. active_proxy_id, dialog_sizes), ProcessRule, TrafficRule, ProxyEndpoint, parse_proxy_uri, RuleSetConfig (+ presets), OS data-dir helpers, enums & I/O
     config_gen.rs            # Pure sing-box v1.12–1.14+ JSON generator (LiveApiConfig, selector/urltest, kill switch, rule_set, TUN/IPv6/log) & unit tests
     connections.rs           # Loopback clash_api client (/connections monitor, /proxies/proxy-out live active proxy, speeds, close actions, tests)
     job_object.rs            # Windows Job Object (KILL_ON_JOB_CLOSE) / Unix SIGTERM teardown + elevation check
@@ -50,7 +53,11 @@ HelmX/
 ## 3. Architecture & Safety Rules (Mandatory)
 - **Decouple UI from core config generation:** Keep `config_gen.rs` pure and unit-tested. Never build `sing-box` JSON directly inside `app.rs`.
 - **Always require explicit proxy IP & port:** `AppSettings::default()` uses `proxy_host = ""` and `proxy_port = 0`. Validate both before `Start TUN`, `Apply & Restart`, and `Check Config`. Persist changes immediately to `config/rules.json` via atomic `.tmp` + `fs::rename`.
-- **Pending changes & explicit restart:** Saving a `ProcessRule`, `TrafficRule`, `RuleSetConfig`, or `ProxyEndpoint` calls `persist()` only and does **not** restart `sing-box` automatically. Track runtime-relevant drift with `runner.is_dirty(&settings)` (`settings_affect_tun` in `runner.rs`, including `active_proxy_id`, `extra_proxies`, `enable_proxy_failover`, `failover_test_url`, `enable_kill_switch`, `tun_stack`, `tun_mtu`, `enable_ipv6`, `dns_strategy`, `log_level`, `enable_live_monitor`, and `rule_sets`; excluding app-lifecycle `start_on_login` / `auto_start_tun`) to show the `● Pending Changes` badge and highlight `Apply & Restart`.
+- **Pending changes & explicit restart:** Saving a `ProcessRule`, `TrafficRule`, `RuleSetConfig`, or `ProxyEndpoint` calls `persist()` only and does **not** restart `sing-box` automatically. Track runtime-relevant drift with `runner.is_dirty(&settings)` (`settings_affect_tun` in `runner.rs`, including `active_proxy_id`, `extra_proxies`, `enable_proxy_failover`, `failover_test_url`, `enable_kill_switch`, `tun_stack`, `tun_mtu`, `enable_ipv6`, `dns_strategy`, `log_level`, `enable_live_monitor`, and `rule_sets`; excluding UI/lifecycle fields `start_on_login`, `auto_start_tun`, `dialog_sizes`, `auto_check_updates`, `close_behavior`) to show the `● Pending Changes` badge and highlight `Apply & Restart`.
+- **Installed package data dirs & bundled core (`src/models.rs`):**
+  - **macOS `.app` bundle (`HelmX.app`):** Inside `Contents/MacOS/`, the launcher script is named `HelmX` and the compiled binary is `HelmX-bin` (avoids case-insensitive collision on APFS). `app_base_dir()` resolves writable data to `HELMX_DATA_DIR`, then `/Users/<SUDO_USER>/Library/Application Support/HelmX`, then `$HOME/Library/Application Support/HelmX`. `find_sing_box_binary()` checks `base_dir/core/sing-box` first (for user updates), then `Contents/Resources/core/sing-box`.
+  - **Linux `.deb` install (`/opt/helmx`):** Binary is installed at `/opt/helmx/HelmX`, launcher at `/usr/bin/helmx` (uses `pkexec` on X11/Wayland with polkit policy `com.arshambh.helmx.policy`). `app_base_dir()` resolves writable data to `HELMX_DATA_DIR`, then `/home/<SUDO_USER>/.local/share/helmx`, then `$XDG_DATA_HOME/helmx`, then `$HOME/.local/share/helmx`. `find_sing_box_binary()` checks `base_dir/core/sing-box` first, then `/opt/helmx/core/sing-box`.
+  - **Portable builds (Windows & standalone Unix):** Keep `config/` and `core/` next to the executable.
 - **OS login autostart (`src/autostart.rs`):**
   - **Windows:** Uses Task Scheduler task `HelmX` (`UTF-16LE BOM` XML with `HighestAvailable`, `DisallowStartIfOnBatteries=false`, `StopIfGoingOnBatteries=false`, `ExecutionTimeLimit=PT0S`, `WorkingDirectory`) and deletes any legacy `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\HelmX` value.
   - **Linux / macOS:** Writes/removes `~/.config/autostart/helmx.desktop` / `~/Library/LaunchAgents/io.helmx.app.plist`.
@@ -117,7 +124,7 @@ HelmX/
   - `Target Ports`: single ports → `port`, ranges (`start-end`) → `port_range` (`start:end`).
   - **OS-level `route_exclude_address`:** Configure explicit entries in **Settings & Exclusions** (`route_exclude_addresses`, Enter/`,`/`;`-separated IPv4/IPv6, CIDR, IPv4 ranges, trailing IPv4 wildcards; rejects domains, `/0`, and `172.19.0.0/30` overlap) and merge with `ip_cidr` entries from leading enabled `Direct` `traffic_rules` that have no `applications`, no `target_ports`, and `protocol == RuleProtocol::Any` into `inbounds[0].route_exclude_address` (auto-mirroring silently skips `/0` and `172.19.0.0/30` overlap, and stops once any enabled `Proxy` or `Block` rule is encountered so top-to-bottom priority is preserved).
 - **DNS conventions (`sing-box 1.14.11`):**
-  - **Proxy DNS (`proxy-dns`):** supports both **DoH** (`type: "https"`, default port `443`, default path `"/dns-query"`, `detour: "proxy-out"`) and **UDP** (`type: "udp"`, default port `53`, `detour: "proxy-out"`), with custom multi-server lists (`proxy_dns_server`, default `"1.1.1.1"`).
+  - **Proxy DNS (`proxy-dns`):** supports both **DoH** (`type: "https"`, default port `443`, default path `"/dns-query"`, `detour: "proxy-out"`) and **UDP** (`type: "udp"`, default port `53`, `detour: "proxy-out"`), with custom multi-server lists (`proxy_dns_server`, default `"1.1.1.1"`). Emits explicit `"domain_resolver": "direct-dns"` when `server` is a hostname (not an IP literal).
   - **Direct DNS (`direct-dns`):** supports custom multi-server lists (`direct_dns_server`, default `"8.8.8.8"`, optional `:port`).
   - Avoid `type: "local"` under TUN (`auto_route: true`) to prevent DNS loops.
   - Note: `sing-box 1.14.11` does **not** support DNS transport `type: "group"`. When multiple DNS servers are configured, emit sequential fallback rules using `action: "evaluate"` → `match_response: true, response_rcode: "NOERROR", action: "respond"` → final `action: "route"`.
@@ -125,13 +132,14 @@ HelmX/
   - Set `route.auto_detect_interface: true`, `route.default_domain_resolver: "direct-dns"`, and `route.find_process: true`.
 
 ## 5. Crate API & UI Notes (Current Versions)
-- **`eframe` / `egui 0.38.1`:** Implement `eframe::App::ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)` (not `update`), and use `egui::Panel::top(...)` / `egui::Panel::bottom(...)` (not `TopBottomPanel`).
+- **`eframe` / `egui 0.38.1`:** Implement `eframe::App::ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)` (not `update`), use `egui::Panel::top(...)` / `egui::Panel::bottom(...)` (not `TopBottomPanel`), and use `egui::Id::unique(...)` (not deprecated `egui::Id::new(...)`).
 - **`ureq 3.6.1`:** Even with feature `native-tls`, `TlsConfig` defaults to `Rustls`; **always** explicitly set `.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build())` in `updater.rs`.
 - **`sysinfo 0.40.5`:** `System::new()` returns `Result<System, Error>`.
 - **`winresource 0.1.34`:** Embeds icon, version metadata, and UAC manifest in a single `.res` file.
 - **UI input conventions:**
   - Keep `Process Rules` manual add box as a **single-line input** (`TextEdit::singleline`), supporting `,` / `;` splitting.
-  - Use **multi-line `textarea`** (`TextEdit::multiline`) for `Host & Port` rule fields (`Applications`, `Target Hosts`, `Target Ports`), `Proxy DNS servers`, `Direct DNS servers`, and `Route Exclude Addresses`.
+  - Use **bounded scrollable multi-line `textarea`** (`scrollable_multiline` / `scrollable_multiline_fill` wrapping `TextEdit::multiline` in `ScrollArea::vertical()`) for `Host & Port` rule fields (`Applications`, `Target Hosts`, `Target Ports`), `Proxy DNS servers`, `Direct DNS servers`, and `Route Exclude Addresses` so long lists never push controls off-screen.
+  - **Resizable & persisted modal dialogs:** Form dialogs (`proxy_endpoint`, `process_rule`, `rule_set`, `traffic_rule`) use `modal_max_bounds`, `resolve_dialog_size`, `centered_default_pos`, and `maybe_save_dialog_size` with `.resizable(true)`, `.constrain_to(ctx.content_rect())`, a scrollable body, and a pinned `Save`/`Cancel` footer. In `Edit / New Traffic Rule`, extra vertical height is distributed across the three textareas (`Applications` 20%, `Target Hosts` 65%, `Target Ports` 15%). Sizes persist in `settings.dialog_sizes` (`BTreeMap<String, [u16; 2]>`, saved only when the pointer is released and size changes ≥ `4px`; ignored by `is_dirty()`). `Close HelmX` stays compact with `max_width`/`max_height`, wrapped prompt text, and `horizontal_wrapped` buttons.
   - Truncate long table values with `truncate_middle` + full monospace hover tooltip, and always wrap error/warning labels (`.wrap()`) so text is never clipped.
   - **Filtering & process lock conventions:**
     - `Process Rules` supports search (`rules_search`).
@@ -162,7 +170,8 @@ Or run the OS-specific scripts (`setup-windows.bat` / `build-release-windows.bat
   - Manual trigger only (`workflow_dispatch`) with `version`, `release_type` (`stable` / `prerelease` / `draft`), optional `changes`, optional `sing_box_version` override (defaults to `""` to auto-detect the latest `SagerNet/sing-box` release via GitHub API with `GH_TOKEN`, retries, and `jq`), `bundle_sing_box`, and `create_release`.
   - Linux runner installs `libayatana-appindicator3-dev` alongside GTK/X11/Wayland dev libraries (also in `setup-linux.sh`).
   - Always set `env: GIT_DEFAULT_HASH: sha256` because the GitHub repository uses **`object-format=sha256`**.
-  - Matrix builds: `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`.
+  - Matrix builds: `windows-x64` (`.zip` + `.exe`), `linux-x64` (`.deb` + `.tar.gz` + binary via `packaging/build-linux-deb.sh`), and a single combined `macos` job building both `macos-arm64` and `macos-x64` (`.dmg` + `.tar.gz` + binary via `packaging/build-macos-dmg.sh`, avoiding concurrent `macos-latest` ARM64 runner contention).
+  - Keep bash packaging scripts compatible with macOS bash 3.2 (`set -u` safe empty-array expansion `${arr[@]+"${arr[@]}"}` and guarded `for arg in "$@"`).
   - Include retry loops for downloading `sing-box` archives on all runners.
   - Use `shell: pwsh` for cross-platform version stamping in `Cargo.toml`.
 
